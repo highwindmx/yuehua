@@ -1198,8 +1198,44 @@ public partial class MainViewModel : ObservableObject
     public bool VideoPauseMark => VideoReady && !VideoIsPlaying && !VideoBuffering;
 
     partial void OnVideoReadyChanged(bool value) => OnPropertyChanged(nameof(VideoPauseMark));
-    partial void OnVideoIsPlayingChanged(bool value) => OnPropertyChanged(nameof(VideoPauseMark));
+    partial void OnVideoIsPlayingChanged(bool value)
+    {
+        OnPropertyChanged(nameof(VideoPauseMark));
+        OnPropertyChanged(nameof(VideoPlayPauseText));
+    }
     partial void OnVideoBufferingChanged(bool value) => OnPropertyChanged(nameof(VideoPauseMark));
+
+    /// <summary>右键菜单里的播放/暂停文案随状态变化。</summary>
+    public string VideoPlayPauseText => VideoIsPlaying ? "暂停" : "播放";
+
+    // ----- 变速（C 加速 / X 减速，步进 0.2×） -----
+    /// <summary>当前播放速率，1.0 为正常。</summary>
+    [ObservableProperty] private double _videoSpeed = 1.0;
+    /// <summary>变速提示文字（画面顶部浮出）。</summary>
+    [ObservableProperty] private string _videoSpeedToastText = "";
+    /// <summary>变速提示是否显示。</summary>
+    [ObservableProperty] private bool _videoSpeedToastVisible;
+
+    /// <summary>速率文本，如「1.4×」。</summary>
+    public string VideoSpeedText => $"{VideoSpeed:0.0}×";
+    /// <summary>右键菜单：加速文案带上目标速率。</summary>
+    public string VideoSpeedUpText => $"加速  C（{VideoSpeedText} → {StepSpeed(+1)}）";
+    /// <summary>右键菜单：减速文案带上目标速率。</summary>
+    public string VideoSpeedDownText => $"减速  X（{VideoSpeedText} → {StepSpeed(-1)}）";
+    /// <summary>是否已经是正常速度（决定「恢复正常速度」是否可点）。</summary>
+    public bool VideoSpeedIsNormal => Math.Abs(VideoSpeed - 1.0) < 0.001;
+
+    /// <summary>按步进取值（不含边界判断），供菜单文案与切换共用。</summary>
+    private string StepSpeed(int direction)
+        => $"{Math.Clamp(Math.Round(VideoSpeed + direction * 0.2, 1), 0.4, 4.0):0.0}×";
+
+    partial void OnVideoSpeedChanged(double value)
+    {
+        OnPropertyChanged(nameof(VideoSpeedText));
+        OnPropertyChanged(nameof(VideoSpeedUpText));
+        OnPropertyChanged(nameof(VideoSpeedDownText));
+        OnPropertyChanged(nameof(VideoSpeedIsNormal));
+    }
 
     /// <summary>播放后端运行状态（如 GPU 合成失败回退 CPU 抓帧时的诊断信息）。</summary>
     [ObservableProperty] private string _runtimeStatusText = "";

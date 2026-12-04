@@ -1,0 +1,138 @@
+name: 构建
+
+# 触发：推 main、推 v* 标签、PR、以及手动触发
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DOTNET_NOLOGO: "true"
+  DOTNET_CLI_TELEMETRY_OPTOUT: "true"
+  DOTNET_SKIP_FIRST_TIME_EXPERIENCE: "true"
+
+jobs:
+  # ---------------------------------------------------------------- 编译校验
+  # 每次 push / PR 都跑，只做编译，不出包——快速拦住编译级别的回归。
+  verify:
+    name: 编译校验
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: 缓存 NuGet
+        uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-${{ hashFiles('**/*.csproj', '**/NativeMethods.txt', '**/NativeMethods.json') }}
+          restore-keys: nuget-${{ runner.os }}-
+
+      - name: 编译主程序
+        run: dotnet build src/Yuehua/Yuehua.csproj -c Release -r win-x64
+
+  # ---------------------------------------------------------------- AOT 发布
+  # 只在打标签或手动触发时执行。NativeAOT 需要 MSVC 的 link.exe 与 Windows SDK，
+  # windows-latest 镜像两者都自带，无需额外安装。
+  publish:
+    name: AOT 发布 ${{ matrix.rid }}
+    needs: verify
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # x64 是主力目标，必须成功
+          - rid: win-x64
+            experimental: false
+          # ARM64 属交叉链接（x64 主机 → arm64 目标），依赖 runner 上的 arm64 VC 库；
+          # 万一镜像缺件不该拖垮整个发布流程，所以标记为可失败。
+          - rid: win-arm64
+            experimental: true
+    continue-on-error: ${{ matrix.experimental }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: 缓存 NuGet
+        uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-${{ hashFiles('**/*.csproj', '**/NativeMethods.txt', '**/NativeMethods.json') }}
+          restore-keys: nuget-${{ runner.os }}-
+
+      # 版本号来源：打标签取标签（v0.0.4 → 0.0.4），否则取 csproj 里的 <Version>。
+      # 注意这里只影响构建产物的元数据，源码里的版本号仍需人工改——不自动升版。
+      - name: 取版本号
+        id: ver
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            v="${GITHUB_REF_NAME#v}"
+          else
+            v=$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' src/Yuehua/Yuehua.csproj | head -1)
+          fi
+          echo "value=${v:-0.0.0}" >> "$GITHUB_OUTPUT"
+          echo "本次版本号：${v:-0.0.0}"
+
+      - name: AOT 发布
+        run: >
+          dotnet publish src/Yuehua/Yuehua.csproj
+          -c Release -r ${{ matrix.rid }} --self-contained
+          -p:Version=${{ steps.ver.outputs.value }}
+
+      # 必须打包整个 publish 目录：Magick / Skia 的原生 DLL 不能被塞进单文件，
+      # 单独发 exe 会启动失败（见 README「分享给别人」一节）。
+      - name: 清符号并打包
+        shell: pwsh
+        run: |
+          $pub = "src/Yuehua/bin/Release/net10.0/${{ matrix.rid }}/publish"
+          if (-not (Test-Path "$pub/Yuehua.exe")) { throw "发布目录里没有 Yuehua.exe，AOT 可能没成功" }
+          Remove-Item "$pub/*.pdb" -Force -ErrorAction SilentlyContinue
+          $name = "Yuehua-${{ steps.ver.outputs.value }}-${{ matrix.rid }}.zip"
+          Compress-Archive -Path "$pub/*" -DestinationPath $name -Force
+          $mb = [math]::Round((Get-Item $name).Length / 1MB, 1)
+          Write-Host "打包完成：$name（$mb MB）"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Yuehua-${{ matrix.rid }}
+          path: Yuehua-*.zip
+          if-no-files-found: error
+          retention-days: 30
+
+  # ---------------------------------------------------------------- 发 Release
+  # 只在推 v* 标签时把 zip 挂到 GitHub Release。
+  release:
+    name: 发布 Release
+    needs: publish
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: 挂载产物
+        uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/*.zip
+          fail_on_unmatched_files: false
+          generate_release_notes: true

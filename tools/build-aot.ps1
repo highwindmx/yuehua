@@ -1,4 +1,4 @@
-# 阅画 Yuehua - NativeAOT 一键发布脚本
+﻿# 阅画 Yuehua - NativeAOT 一键发布脚本
 # 用法（PowerShell）：  .\tools\build-aot.ps1
 #
 # 背景：AOT 链接阶段需要 Windows SDK 导入库（advapi32.lib 等）与 MSVC 的 link.exe。
@@ -54,8 +54,11 @@ dotnet publish src/Yuehua -c $Config -r $Runtime --self-contained `
 if ($LASTEXITCODE -ne 0) { throw "publish 失败（exit $LASTEXITCODE）" }
 
 # 3) 清理调试符号，发布目录从 ~240MB 降到 ~63MB
+#    注意不能写成 `Get-ChildItem ... | Remove-Item`——管道绑定 FileInfo 会报
+#    ParameterBindingException（本机 PS 5.1 实测），逐个用 -LiteralPath 最稳。
 $pub = "src/Yuehua/bin/$Config/net10.0/$Runtime/publish"
-Get-ChildItem $pub -Filter *.pdb -ErrorAction SilentlyContinue | Remove-Item -Force
+Get-ChildItem $pub -Filter *.pdb -ErrorAction SilentlyContinue |
+    ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue }
 
 Write-Host ""
 Write-Host "AOT 单目录产物位于："

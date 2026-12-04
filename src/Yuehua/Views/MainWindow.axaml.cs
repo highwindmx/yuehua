@@ -643,9 +643,16 @@ public partial class MainWindow : Window
             _vm.VideoReady = false;
             _videoReady = false;
             _seekRecoverToken++;   // 作废还在等待的 seek 收尾
+            _vm.VideoSpeedToastVisible = false;
+            _speedToastTimer?.Stop();
             // 退出视频（Esc / 返回看图）时把窗口从全屏还原，别把人锁在全屏里。
             if (WindowState == WindowState.FullScreen) WindowState = _preFullscreenState;
             CancelVideoWatchdog();
+            // 必须显式停引擎：库对 Source=null 是直接 return（MediaPlayer.OpenSourceAsync
+            // 开头 string.IsNullOrWhiteSpace(source) 就返回），既不停止也不释放，
+            // 于是画面层隐藏了、声音还在放。StopAsync 会走 backend.StopAsync → gpu.Stop()
+            // 里的 _native.Pause() + Seek(0)，音频输出才会真正断掉。
+            _ = StopVideoEngineAsync();
         }
     }
 
@@ -682,9 +689,28 @@ public partial class MainWindow : Window
         if (!inside)
         {
             // 指针离开窗口：不再算活动，静置超时后收起。
+            _lastOverChrome = false;
             if (_vm.VideoChromePeek && (DateTime.UtcNow - _lastChromeTouchUtc).TotalMilliseconds > ChromeIdleMs)
                 _vm.VideoChromePeek = false;
             return;
+        }
+
+        // 悬在控制条上：一直显示，不管鼠标多久没动。
+        // 控制条是 Avalonia 控件（不是原生子窗口），但它可能盖在视频层上，
+        // 与其依赖 PointerEntered/Exited，不如用同一份光标坐标判几何，逻辑只有一处。
+        if (IsCursorOverBottomChrome(pt))
+        {
+            _lastChromeTouchUtc = DateTime.UtcNow;
+            if (!_vm.VideoChromePeek) _vm.VideoChromePeek = true;
+            _lastOverChrome = true;
+            return;
+        }
+
+        if (_lastOverChrome)
+        {
+            // 刚离开控制条：1.5s 倒计时从**离开那一刻**算起，不是从最后一次移动算起。
+            _lastChromeTouchUtc = DateTime.UtcNow;
+            _lastOverChrome = false;
         }
 
         if (moved)
@@ -700,11 +726,29 @@ public partial class MainWindow : Window
         }
     }
 
+    /// <summary>光标是否落在底部播放控制条上（用物理像素比较，和 GetCursorPos 同一坐标系）。</summary>
+    private bool IsCursorOverBottomChrome(NativePoint cursor)
+    {
+        if (!BottomChrome.IsVisible || BottomChrome.Bounds.Width <= 0 || BottomChrome.Bounds.Height <= 0)
+            return false;
+
+        var scale = (TopLevel.GetTopLevel(this) as Window)?.RenderScaling ?? 1.0;
+
+        // PointToScreen 出来是物理像素，Bounds 是 DIP，尺寸要乘缩放比才能对齐。
+        var origin = BottomChrome.PointToScreen(new Point(0, 0));
+        var w = BottomChrome.Bounds.Width * scale;
+        var h = BottomChrome.Bounds.Height * scale;
+        return cursor.X >= origin.X && cursor.X < origin.X + w
+            && cursor.Y >= origin.Y && cursor.Y < origin.Y + h;
+    }
+
     /// <summary>控制条收起前的静止时长。</summary>
-    private const int ChromeIdleMs = 1200;
+    private const int ChromeIdleMs = 1500;
 
     private int _lastCursorX = int.MinValue;
     private int _lastCursorY = int.MinValue;
+    /// <summary>上一帧光标是否悬在控制条上，用来识别「刚离开」这个瞬间。</summary>
+    private bool _lastOverChrome;
 
     private IntPtr GetHwnd() => TryGetPlatformHandle()?.Handle ?? IntPtr.Zero;
 
@@ -722,6 +766,33 @@ public partial class MainWindow : Window
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GetWindowRect(IntPtr hWnd, out NativeRect rect);
 
+    /// <summary>
+    /// 退出视频模式时把引擎真正停下来。
+    /// 不能靠 <c>VideoSource = null</c>：库的 OpenSourceAsync 对空源是直接 return，
+    /// 既不停播也不释放，结果就是「画面没了、声音还在放」。这里走 StopAsync，
+    /// 后端会 Pause + Seek(0)，音频输出随之断开。
+    /// </summary>
+    private async Task StopVideoEngineAsync()
+    {
+        // 第一步：同步暂停引擎。StopAsync 是异步的，而调用方紧接着就会把 VideoSource 置空，
+        // 中间那段窗口里画面已隐藏但音频仍在输出——这正是「退了还在响」的根因。
+        // 直接调 COM 的 Pause 是同步的，时钟一停音频立刻断。
+        var paused = Services.VideoRateController.PauseEngine(Player);
+        App.WriteDiag("video-stop", paused ? "已同步暂停引擎" : "同步暂停不可用（引擎未就绪），改走 StopAsync");
+
+        // 第二步：走库的 StopAsync 释放后端（Pause + Seek(0) + 释放原生资源）。
+        try
+        {
+            await Player.StopAsync();
+            App.WriteDiag("video-stop", "退出视频：已停止引擎");
+        }
+        catch (Exception ex)
+        {
+            // 引擎已进入错误态时 Stop 也可能抛，退出流程不该因此中断。
+            App.WriteDiag("video-stop", "停止引擎失败：" + ex.Message);
+        }
+    }
+
     private void MarkVideoReady()
     {
         if (_videoReady) return;   // 幂等：Opened / Playing / Duration 兜底都会调到这里
@@ -737,6 +808,37 @@ public partial class MainWindow : Window
         _videoReady = true;
         _vm.VideoReady = true;   // 供暂停水印判定：没就绪时不要盖着加载画面显示 ⏸
         CancelVideoWatchdog();
+
+        // AutoPlay 已关闭：必须在这里「先设速率、再 Play」。Media Engine 会在拓扑加载完成时
+        // 用 defaultPlaybackRate 覆盖当前速率，所以设置时机只能在就绪之后、首次 Play 之前。
+        _ = StartVideoPlaybackAsync();
+    }
+
+    /// <summary>
+    /// 就绪后统一启动播放：先设速率，再 Play。
+    /// 顺序不能反——Media Engine 在拓扑加载完成时用 defaultPlaybackRate 覆盖当前速率，
+    /// 所以「default + current 同设」只有落在首次 Play 之前才不会被冲掉。
+    /// </summary>
+    private async Task StartVideoPlaybackAsync()
+    {
+        if (!_vm.VideoMode) return;
+
+        var rate = _vm.VideoSpeed;
+        if (Math.Abs(rate - 1.0) > 0.001) ApplyVideoSpeed("首帧前");
+
+        // 探一次引擎指针并落盘：AOT + 裁剪下反射若拿不到私有字段，这里能立刻看出来，
+        // 不必等用户按了 C 才发现「不支持变速」。
+        var probe = Services.VideoRateController.GetRate(Player);
+        App.WriteDiag("video-rate", probe is { } current
+            ? $"引擎可达，当前 {current:0.0}×"
+            : $"引擎不可达：{Services.VideoRateController.LastError}");
+
+        try
+        {
+            await Player.PlayAsync();
+            App.WriteDiag("video-play", $"已开始播放 playing={Player.IsPlaying} duration={Player.Duration.TotalSeconds:F2}s 速率={rate:0.0}×");
+        }
+        catch (Exception ex) { App.WriteDiag("video-play", "PlayAsync 失败：" + ex.Message); }
     }
 
     private void CancelVideoWatchdog()
@@ -929,8 +1031,28 @@ public partial class MainWindow : Window
 
     private async Task ToggleVideoPlayAsync()
     {
-        try { await Player.TogglePlayPause(); }
+        try
+        {
+            if (Player.IsPlaying)
+            {
+                await Player.PauseAsync();
+                return;
+            }
+            if (!_videoReady) return;   // 还在加载，别抢跑
+            // 恢复播放前把速率重新钉一遍：Play() 会重新套用 defaultPlaybackRate，
+            // 而调速只动了 current，不重设就会悄悄退回 1.0×。
+            ApplyVideoSpeed(reason: "恢复播放");
+            await Player.PlayAsync();
+        }
         catch (Exception ex) { _vm.ReportVideoError(ex.Message); }
+    }
+
+    /// <summary>把 VM 上的速率写进引擎（default + current），供每次 Play 之前调用。</summary>
+    private void ApplyVideoSpeed(string reason)
+    {
+        var rate = _vm.VideoSpeed;
+        if (Services.VideoRateController.SetRatePersistent(Player, rate)) return;
+        App.WriteDiag("video-rate", $"{reason}：{rate:0.0}× 应用失败 {Services.VideoRateController.LastError}");
     }
 
     private async void OnVideoPlayPause(object? sender, RoutedEventArgs e) => await ToggleVideoPlayAsync();
@@ -942,6 +1064,10 @@ public partial class MainWindow : Window
         => SeekVideoTo(Player.Position + TimeSpan.FromSeconds(10));
 
     private void OnVideoMute(object? sender, RoutedEventArgs e) => _vm.VideoMuted = !_vm.VideoMuted;
+
+    // ---------- 右键菜单 ----------
+
+    private void OnVideoMenuPlayPause(object? sender, RoutedEventArgs e) => _ = ToggleVideoPlayAsync();
 
     /// <summary>
     /// 视频全屏用「窗口全屏」而不是库的 native 全屏。
@@ -1092,7 +1218,7 @@ public partial class MainWindow : Window
         }
     }
 
-    /// <summary>视频模式快捷键：空格播放/暂停、←→ 快退快进 10s、F 全屏、M 静音。</summary>
+    /// <summary>视频模式快捷键：空格播放/暂停、←→ 快退快进 10s、C/X 加减速、F 全屏、M 静音。</summary>
     private void OnVideoKeyDown(object? sender, KeyEventArgs e)
     {
         if (!_vm.VideoMode) return;
@@ -1103,10 +1229,73 @@ public partial class MainWindow : Window
             case Key.Space: _ = ToggleVideoPlayAsync(); e.Handled = true; break;
             case Key.Left: SeekVideoTo(Player.Position - TimeSpan.FromSeconds(10)); e.Handled = true; break;
             case Key.Right: SeekVideoTo(Player.Position + TimeSpan.FromSeconds(10)); e.Handled = true; break;
+            case Key.C: ChangeVideoSpeed(+1); e.Handled = true; break;
+            case Key.X: ChangeVideoSpeed(-1); e.Handled = true; break;
             case Key.F: OnVideoFullscreen(null, new RoutedEventArgs()); e.Handled = true; break;
             case Key.M: _vm.VideoMuted = !_vm.VideoMuted; e.Handled = true; break;
         }
     }
+
+    // ---------- 变速（C 加速 / X 减速，步进 0.2×） ----------
+
+    /// <summary>速率步进。</summary>
+    private const double VideoSpeedStep = 0.2;
+    /// <summary>下限：低于 0.4× Media Engine 基本不支持。</summary>
+    private const double VideoSpeedMin = 0.4;
+    /// <summary>上限：再快抽帧会很厉害，4× 是录屏找重点的实用上限。</summary>
+    private const double VideoSpeedMax = 4.0;
+
+    private DispatcherTimer? _speedToastTimer;
+
+    /// <summary>加减速。direction = +1 加速 / -1 减速；absolute 为 true 时恢复 1.0×。</summary>
+    private void ChangeVideoSpeed(int direction, bool absolute = false)
+    {
+        var current = _vm.VideoSpeed;
+        var target = absolute
+            ? 1.0
+            : Math.Clamp(Math.Round(current + direction * VideoSpeedStep, 1), VideoSpeedMin, VideoSpeedMax);
+
+        if (Math.Abs(target - current) < 0.001)
+        {
+            ShowSpeedToast(target >= VideoSpeedMax ? "已是最快" : "已是最慢");
+            return;
+        }
+
+        // 播放中途直接改速率即时生效（已实测：2.0× → 1.0× 时钟斜率同步变化），
+        // 不需要暂停/播放一来回，所以不会闪屏。
+        if (!Services.VideoRateController.SetRate(Player, target))
+        {
+            App.WriteDiag("video-rate", $"{target:0.0}× 设置失败：{Services.VideoRateController.LastError}");
+            ShowSpeedToast("当前后端不支持变速");
+            _vm.VideoSpeed = 1.0;
+            return;
+        }
+
+        _vm.VideoSpeed = target;
+        App.WriteDiag("video-rate", $"已切到 {target:0.0}×");
+        ShowSpeedToast(_vm.VideoSpeedText);
+    }
+
+    /// <summary>画面顶部浮出速率提示，1.1 秒后自动消失。</summary>
+    private void ShowSpeedToast(string text)
+    {
+        _vm.VideoSpeedToastText = text;
+        _vm.VideoSpeedToastVisible = true;
+
+        _speedToastTimer?.Stop();
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1100) };
+        _speedToastTimer = timer;
+        timer.Tick += (_, _) =>
+        {
+            timer.Stop();
+            _vm.VideoSpeedToastVisible = false;
+        };
+        timer.Start();
+    }
+
+    private void OnVideoMenuSpeedUp(object? sender, RoutedEventArgs e) => ChangeVideoSpeed(+1);
+    private void OnVideoMenuSpeedDown(object? sender, RoutedEventArgs e) => ChangeVideoSpeed(-1);
+    private void OnVideoMenuSpeedReset(object? sender, RoutedEventArgs e) => ChangeVideoSpeed(0, absolute: true);
 
     // ---------- 视频播放错误兜底：不让底层解码异常冒泡成崩溃 ----------
     private void OnVideoError(object? sender, MediaErrorEventArgs e)

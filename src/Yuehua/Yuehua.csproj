@@ -21,7 +21,21 @@
 
     <!-- 必须声明 supportedOS：否则 NativeControlHost 创建子窗口失败，视频一打开就崩 -->
     <ApplicationManifest>app.manifest</ApplicationManifest>
+
+    <!-- 变速播放直接调 IMFMediaEngine::SetPlaybackRate（CsWin32 生成的强类型绑定） -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <!-- 本程序只跑 Windows（user32 / Media Foundation / Magick 全是 Win32 依赖），
+         CsWin32 生成的每个成员都带 [SupportedOSPlatform("windows8.0")]，
+         这条分析器结论对本项目没有意义 -->
+    <NoWarn>$(NoWarn);CA1416</NoWarn>
   </PropertyGroup>
+
+  <ItemGroup>
+    <!-- 反射走到 NativeMedia 的私有字段（MediaPlayer._backend、backend._gpu/_native/_engine）
+         拿原始 COM 指针，两个程序集的完整元数据都必须保住，否则 TrimMode=full 会裁掉字段。 -->
+    <TrimmerRootAssembly Include="NativeMedia.Avalonia" />
+    <TrimmerRootAssembly Include="NativeMedia.Avalonia.Windows" />
+  </ItemGroup>
 
   <ItemGroup>
     <!-- 供窗口标题栏使用的图标资源（avares://Yuehua/Assets/yuehua.png） -->
@@ -35,6 +49,10 @@
     <PackageReference Include="Avalonia.Themes.Fluent" Version="12.1.4" />
     <PackageReference Include="Magick.NET-Q8-AnyCPU" Version="15.0.0" />
     <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" />
+    <PackageReference Include="Microsoft.Windows.CsWin32" Version="0.3.371">
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+      <PrivateAssets>all</PrivateAssets>
+    </PackageReference>
     <PackageReference Include="NativeMedia.Avalonia" Version="1.0.17" />
   </ItemGroup>
 </Project>

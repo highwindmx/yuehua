@@ -96,16 +96,19 @@
         <ScrollViewer Grid.Column="1" IsVisible="{Binding UiVisible}"
                       HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
           <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Spacing="1" Margin="6,0">
-            <Button Classes="tb" ToolTip.Tip="打开图片" Click="OnOpenFile">
-              <Path Classes="icon" Data="{StaticResource ic_open}"/>
-            </Button>
-            <Button Classes="tb" ToolTip.Tip="打开文件夹" Click="OnOpenFolder">
-              <Path Classes="icon" Data="{StaticResource ic_folder}"/>
-            </Button>
-            <Button Classes="tb" ToolTip.Tip="另存为…  Ctrl+S" Click="OnExportClick">
-              <Path Classes="icon" Data="{StaticResource ic_export}"/>
-            </Button>
-            <Rectangle Classes="sep"/>
+            <!-- 图像专属：打开图片 / 打开文件夹 / 另存为。视频模式下整组隐藏（它们对视频没有意义） -->
+            <StackPanel Orientation="Horizontal" Spacing="1" IsVisible="{Binding IsImageMode}">
+              <Button Classes="tb" ToolTip.Tip="打开图片" Click="OnOpenFile">
+                <Path Classes="icon" Data="{StaticResource ic_open}"/>
+              </Button>
+              <Button Classes="tb" ToolTip.Tip="打开文件夹" Click="OnOpenFolder">
+                <Path Classes="icon" Data="{StaticResource ic_folder}"/>
+              </Button>
+              <Button Classes="tb" ToolTip.Tip="另存为…  Ctrl+S" Click="OnExportClick">
+                <Path Classes="icon" Data="{StaticResource ic_export}"/>
+              </Button>
+              <Rectangle Classes="sep"/>
+            </StackPanel>
             <!-- 图片专属工具：视频模式下让位给播放控制 -->
             <StackPanel Orientation="Horizontal" Spacing="1" IsVisible="{Binding IsImageMode}">
               <Button Classes="tb" Command="{Binding RotateLeftCommand}" ToolTip.Tip="逆时针 90°">
@@ -159,43 +162,69 @@
     </Border>
 
     <!-- ==================== 视频播放层 ====================
-         只占 Row 1（内容区）。绝不能跨到 Row 0 / Row 2：视频是原生子 HWND，
-         Avalonia 的控件画不到它上面，任何"浮层"都会被它盖住或互相打架。
-         所以顶栏 / 底栏做成独立行按需折叠，靠布局让位而不是靠叠层遮挡。 -->
-    <Border Grid.Row="1" Grid.Column="0" x:Name="VideoLayer"
-            IsVisible="{Binding VideoMode}" Background="{DynamicResource YhCanvas}" ZIndex="5">
-      <Grid RowDefinitions="*,Auto">
+         铺满整个窗口（跨 Row 0~2）。顶栏 / 底栏以更高 ZIndex 浮在它上面，
+         因此控制条升降**不再改变视频区域尺寸**——以前视频层只占 Row 1，
+         顶栏一折叠视频就被重排、画面跟着跳一下（看着像抖动）。
+         代价是控制条会遮住画面上下沿，这是明确接受的取舍。
+         注：GPU 合成路径下画面是 Avalonia 合成 surface，控件可以叠在上面；
+         CPU 兜底路径是原生子 HWND，浮层会被它盖住，只是显示退化，不会崩。 -->
+    <Border Grid.Row="0" Grid.RowSpan="3" Grid.ColumnSpan="2" x:Name="VideoLayer"
+            IsVisible="{Binding VideoMode}" Background="{DynamicResource YhCanvas}" ZIndex="1">
+      <Grid>
         <!-- 播放器：关闭库自带控制条，统一用底部阅画风格工具条 -->
-        <Panel Grid.Row="0" x:Name="VideoSurfaceHost">
+        <Panel x:Name="VideoSurfaceHost">
           <media:VideoPlayer x:Name="Player"
                              Source="{Binding VideoSource}" Error="OnVideoError"
-                             AutoPlay="True" ShowControls="False"
+                             AutoPlay="False" ShowControls="False"
                              PlaybackQuality="{Binding VideoQuality}"
                              Volume="{Binding VideoVolume, Mode=OneWay}"
                              Muted="{Binding VideoMuted, Mode=OneWay}"
                              Loop="{Binding VideoLoop, Mode=OneWay}"/>
-          <!-- 画面交互层：单击播放/暂停、双击全屏（单击的去抖逻辑在 code-behind，避免双击先触发一次暂停） -->
-          <Border Background="Transparent"
+          <!-- 画面交互层：单击播放/暂停、双击全屏、右键菜单（单击的去抖逻辑在 code-behind） -->
+          <Border Background="Transparent" x:Name="VideoHitSurface"
                   PointerPressed="OnVideoSurfacePointerPressed"
-                  DoubleTapped="OnVideoSurfaceDoubleTapped"/>
-          <!-- 暂停水印：画面正中一个半透明 ⏸。
-               仅在「已就绪 + 已暂停 + 未缓冲」时出现；不参与命中测试，不挡单击/双击。 -->
+                  DoubleTapped="OnVideoSurfaceDoubleTapped">
+            <Border.ContextMenu>
+              <ContextMenu>
+                <MenuItem Header="{Binding VideoPlayPauseText}" Click="OnVideoMenuPlayPause"/>
+                <Separator/>
+                <MenuItem Header="{Binding VideoSpeedUpText}" Click="OnVideoMenuSpeedUp"
+                          InputGesture="C"/>
+                <MenuItem Header="{Binding VideoSpeedDownText}" Click="OnVideoMenuSpeedDown"
+                          InputGesture="X"/>
+                <MenuItem Header="恢复正常速度  1.0×" Click="OnVideoMenuSpeedReset"
+                          IsEnabled="{Binding !VideoSpeedIsNormal}"/>
+                <Separator/>
+                <MenuItem Header="退出播放  Esc" Command="{Binding ExitVideoCommand}"/>
+              </ContextMenu>
+            </Border.ContextMenu>
+          </Border>
+          <!-- 变速提示：画面顶部浮出「1.4×」，1.1 秒后自动消失，不挡点击 -->
+          <Border IsVisible="{Binding VideoSpeedToastVisible}" IsHitTestVisible="False"
+                  HorizontalAlignment="Center" VerticalAlignment="Top" Margin="0,26,0,0"
+                  CornerRadius="15" Background="#8C000000" Padding="16,6">
+            <TextBlock Text="{Binding VideoSpeedToastText}" FontSize="18" FontWeight="SemiBold"
+                       Foreground="#FFFFFFFF" VerticalAlignment="Center"/>
+          </Border>
+          <!-- 暂停水印：画面正中一个半透明 ⏸。两条竖条用 Rectangle 摆，避免 Path 描边的
+               包围盒偏移导致看着不居中。仅在「已就绪 + 已暂停 + 未缓冲」时出现。 -->
           <Border IsVisible="{Binding VideoPauseMark}" IsHitTestVisible="False"
                   HorizontalAlignment="Center" VerticalAlignment="Center"
                   Width="92" Height="92" CornerRadius="46" Background="#5C000000">
-            <Path Data="{StaticResource ic_pause}" Stroke="#F2FFFFFF" StrokeThickness="4.2"
-                  StrokeLineCap="Round" Width="30" Height="30" Stretch="Uniform"
-                  HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            <StackPanel Orientation="Horizontal" Spacing="10"
+                        HorizontalAlignment="Center" VerticalAlignment="Center">
+              <Rectangle Width="6" Height="30" RadiusX="2.5" RadiusY="2.5" Fill="#F2FFFFFF"/>
+              <Rectangle Width="6" Height="30" RadiusX="2.5" RadiusY="2.5" Fill="#F2FFFFFF"/>
+            </StackPanel>
+          </Border>
+          <!-- 底部诊断条：只承载后端异常/降级提示（GPU 回退、解码告警），覆盖在画面上，不占布局行 -->
+          <Border VerticalAlignment="Bottom" IsVisible="{Binding HasRuntimeStatus}"
+                  Background="{DynamicResource YhChrome}" Padding="10,4"
+                  BorderBrush="{DynamicResource YhBorder}" BorderThickness="0,1,0,0">
+            <TextBlock Text="{Binding RuntimeStatusText}" Classes="dim" FontSize="10.5"
+                       VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
           </Border>
         </Panel>
-        <!-- 底部诊断条：只承载后端异常/降级提示（GPU 回退、解码告警）。
-             文件名与快捷键提示都去掉：文件名在标题栏已有，快捷键在按钮 tooltip 里都有。 -->
-        <Border Grid.Row="1" Padding="10,5" Background="{DynamicResource YhChrome}"
-                IsVisible="{Binding HasRuntimeStatus}"
-                BorderBrush="{DynamicResource YhBorder}" BorderThickness="0,1,0,0">
-          <TextBlock Text="{Binding RuntimeStatusText}" Classes="dim" FontSize="10.5"
-                     VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
-        </Border>
       </Grid>
     </Border>
 
@@ -358,7 +387,8 @@
     </Grid>
 
     <!-- ==================== 底部状态栏（已并入视图工具：状态文字 + 缩放 / 旋转 / 翻转 + 面板 / 缩略图开关 + 位置）==================== -->
-    <Border Grid.Row="2" Grid.ColumnSpan="2"
+    <!-- ZIndex 20：视频模式下要浮在视频层之上（视频层铺满整窗，底栏不再占布局行） -->
+    <Border Grid.Row="2" Grid.ColumnSpan="2" ZIndex="20" x:Name="BottomChrome"
             IsVisible="{Binding BottomChromeVisible}"
             Background="{DynamicResource YhChrome}"
             BorderThickness="0,1,0,0" BorderBrush="{DynamicResource YhBorder}" Padding="11,4">
@@ -428,56 +458,57 @@
             <Path Classes="icon" Data="{StaticResource ic_next}"/>
           </Button>
         </StackPanel>
-        <!-- 底部正中（视频模式）：播放控制条 -->
-        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="1" VerticalAlignment="Center"
-                    IsVisible="{Binding VideoMode}">
-          <Button Classes="tb" Click="OnVideoPlayPause" ToolTip.Tip="播放 / 暂停  空格">
+        <!-- 底部（视频模式）：播放控制条。跨满整条状态栏，进度条用 * 列吃掉剩余宽度 -->
+        <Grid Grid.Column="0" Grid.ColumnSpan="3" VerticalAlignment="Center"
+              ColumnDefinitions="Auto,Auto,Auto,*,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto"
+              IsVisible="{Binding VideoMode}">
+          <Button Grid.Column="0" Classes="tb" Click="OnVideoPlayPause" ToolTip.Tip="播放 / 暂停  空格">
             <Panel>
               <Path Classes="icon" Data="{StaticResource ic_play}" IsVisible="{Binding !VideoIsPlaying}"/>
               <Path Classes="icon" Data="{StaticResource ic_pause}" IsVisible="{Binding VideoIsPlaying}"/>
             </Panel>
           </Button>
-          <Button Classes="tb" Click="OnVideoBackward" ToolTip.Tip="快退 10 秒  ←">
+          <Button Grid.Column="1" Classes="tb" Click="OnVideoBackward" ToolTip.Tip="快退 10 秒  ←">
             <Path Classes="icon" Data="{StaticResource ic_prev}"/>
           </Button>
-          <TextBlock Text="{Binding VideoPositionText}" Classes="dim" FontSize="11"
-                     VerticalAlignment="Center" MinWidth="44" TextAlignment="Right"/>
+          <TextBlock Grid.Column="2" Text="{Binding VideoPositionText}" Classes="dim" FontSize="11"
+                     VerticalAlignment="Center" MinWidth="46" Margin="4,0,2,0" TextAlignment="Right"/>
           <!-- 进度条：PointerPressed/Released 在 code-behind 用 Tunnel + handledEventsToo 挂，
-               XAML 上挂会被 Slider 自己的类处理吞掉（于是拖动时值被定时同步写回，看着像拖不动）。 -->
-          <Slider x:Name="VideoProgress" Width="230" Minimum="0"
+               XAML 上挂会被 Slider 自己的类处理吞掉（于是拖动时值被定时同步写回，看着像拖不动）。
+               Width 不设，靠 * 列撑满；MinWidth 只兜住极窄窗口。 -->
+          <Slider Grid.Column="3" x:Name="VideoProgress" Minimum="0" MinWidth="140"
+                  HorizontalAlignment="Stretch"
                   Maximum="{Binding VideoDurationSeconds}"
                   Value="{Binding VideoPositionSeconds}"
                   VerticalAlignment="Center"
                   ToolTip.Tip="拖动定位播放位置"/>
-          <TextBlock Text="{Binding VideoDurationText}" Classes="dim" FontSize="11"
-                     VerticalAlignment="Center" MinWidth="44" Margin="4,0,0,0"/>
-          <Button Classes="tb" Click="OnVideoForward" ToolTip.Tip="快进 10 秒  →">
+          <TextBlock Grid.Column="4" Text="{Binding VideoDurationText}" Classes="dim" FontSize="11"
+                     VerticalAlignment="Center" MinWidth="46" Margin="4,0,4,0"/>
+          <Button Grid.Column="5" Classes="tb" Click="OnVideoForward" ToolTip.Tip="快进 10 秒  →">
             <Path Classes="icon" Data="{StaticResource ic_next}"/>
           </Button>
-          <Rectangle Classes="sep"/>
-          <Button Classes="tb" Click="OnVideoMute" ToolTip.Tip="静音 / 取消静音  M">
+          <Rectangle Grid.Column="6" Classes="sep"/>
+          <Button Grid.Column="7" Classes="tb" Click="OnVideoMute" ToolTip.Tip="静音 / 取消静音  M">
             <Panel>
               <Path Classes="icon" Data="{StaticResource ic_volume}" IsVisible="{Binding !VideoMuted}"/>
               <Path Classes="icon" Data="{StaticResource ic_mute}" IsVisible="{Binding VideoMuted}"/>
             </Panel>
           </Button>
-          <Slider Width="64" Minimum="0" Maximum="1" Value="{Binding VideoVolume}"
+          <Slider Grid.Column="8" Width="64" Minimum="0" Maximum="1" Value="{Binding VideoVolume}"
                   VerticalAlignment="Center" ToolTip.Tip="音量"/>
-          <Rectangle Classes="sep"/>
-          <ToggleButton Classes="tb" IsChecked="{Binding VideoLoop}" ToolTip.Tip="循环播放">
+          <ToggleButton Grid.Column="9" Classes="tb" IsChecked="{Binding VideoLoop}" ToolTip.Tip="循环播放">
             <Path Classes="icon" Data="{StaticResource ic_loop}"/>
           </ToggleButton>
-          <Button Classes="tb" Click="OnVideoFullscreen" ToolTip.Tip="全屏  F">
+          <Button Grid.Column="10" Classes="tb" Click="OnVideoFullscreen" ToolTip.Tip="全屏  F">
             <Path Classes="icon" Data="{StaticResource ic_fullscreen}"/>
           </Button>
-          <Rectangle Classes="sep"/>
           <!-- 内嵌加载慢 / 解码不兼容时的手动出口：不必等看门狗超时 -->
-          <Button Classes="tb" Click="OnVideoOpenExternal" ToolTip.Tip="用系统播放器打开">
+          <Button Grid.Column="11" Classes="tb" Click="OnVideoOpenExternal" ToolTip.Tip="用系统播放器打开">
             <Path Classes="icon" Data="{StaticResource ic_external}"/>
           </Button>
-          <Button Classes="tb-auto" Command="{Binding ExitVideoCommand}" Content="返回看图"
-                  ToolTip.Tip="返回看图  Esc"/>
-        </StackPanel>
+          <Button Grid.Column="12" Classes="tb-auto" Command="{Binding ExitVideoCommand}" Content="返回看图"
+                  ToolTip.Tip="返回看图  Esc" Margin="2,0,0,0"/>
+        </Grid>
         <!-- 右侧：面板 / 缩略图开关（仅图片模式） -->
         <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="1" VerticalAlignment="Center" Margin="8,0,0,0"
                     IsVisible="{Binding IsImageMode}">
