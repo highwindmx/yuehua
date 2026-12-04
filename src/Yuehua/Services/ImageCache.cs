@@ -59,6 +59,18 @@ public class ImageCache
         return loaded;
     }
 
+    /// <summary>移除指定路径的缓存条目（文件被移动 / 删除后调用）。不 Dispose 对象：
+    /// _current 可能仍引用其 Display，提前释放会让画布崩溃，交给 GC 回收。</summary>
+    public void Invalidate(string path)
+    {
+        lock (_lock)
+        {
+            _dict.Remove(path);
+            var node = _lru.Find(path);
+            if (node != null) _lru.Remove(node);
+        }
+    }
+
     /// <summary>尝试取缓存；文件已变化时视为未命中，避免调用方拿到过期位图。</summary>
     public LoadedImage? TryGet(string path)
     {

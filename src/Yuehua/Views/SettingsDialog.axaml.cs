@@ -1,6 +1,9 @@
+using System.Linq;
 using Avalonia.Controls;
 using Avalonia.Input;
+using Avalonia.Platform.Storage;
 using CommunityToolkit.Mvvm.Input;
+using Yuehua.Services;
 using Yuehua.ViewModels;
 
 namespace Yuehua.Views;
@@ -38,4 +41,32 @@ public partial class SettingsDialog : Window
 
     private void OnResetPositions(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
         => _vm.ResetFloatPositions();
+
+    private async void OnPickArchiveFolder(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
+    {
+        var folders = await StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
+        {
+            Title = "选择归档目录",
+            AllowMultiple = false,
+        });
+        var fo = folders.FirstOrDefault();
+        if (fo == null) return;
+        _vm.Settings.ArchiveFolder = fo.Path.LocalPath;
+        SettingsService.Save(_vm.Settings);
+        _vm.RefreshArchiveFolder();
+    }
+
+    private async void OnPickOcrPlugin(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
+    {
+        var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+        {
+            Title = "选择 OCR 插件可执行程序",
+            AllowMultiple = false,
+        });
+        var f = files.FirstOrDefault();
+        if (f == null) return;
+        _vm.Settings.OcrPluginPath = f.Path.LocalPath;
+        SettingsService.Save(_vm.Settings);
+        _vm.RefreshOcrPluginPath();
+    }
 }

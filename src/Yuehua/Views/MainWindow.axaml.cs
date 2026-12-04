@@ -1,17 +1,24 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
+using System.Threading;
+using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
+using Avalonia.Input.Platform;
 using Avalonia.Interactivity;
 using Avalonia.Platform;
 using Avalonia.Platform.Storage;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
+using Avalonia.Rendering.Composition;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.Input;
+using NativeMedia.Avalonia;
 using Yuehua.Models;
 using Yuehua.Services;
 using Yuehua.ViewModels;
@@ -28,12 +35,14 @@ public partial class MainWindow : Window
         StreamGeometry.Parse("M8.5 5.5 L18.5 5.5 L18.5 15.5 L8.5 15.5 Z M5.5 8.5 L15.5 8.5 L15.5 18.5 L5.5 18.5 Z M8.5 5.5 L8.5 8.5 M18.5 15.5 L18.5 18.5");
 
     // 画布指针交互状态
-    private enum DragMode { None, Pan, Draw }
+    private enum DragMode { None, Pan, Draw, CompareLine }
     private DragMode _drag = DragMode.None;
     private Point _dragStartDoc;
     private Point _screenStart;
     private Point _offsetStart;
     private FreehandAnnotation? _penAnno;
+    // 对比分割线手柄拖动
+    private CompareHandle _compareHandle = CompareHandle.None;
 
     // 浮动工具条：拖动状态
     private Border? _dragCard;
@@ -114,6 +123,63 @@ public partial class MainWindow : Window
         _vm.RequestOpenError += (title, detail) =>
             Dispatcher.UIThread.Post(() =>
                 new MessageDialog("无法打开文件", title, detail).ShowDialog(this));
+
+        // 视频播放：控件事件回写 VM + 视频模式期间用轻量定时器同步进度
+        Services.VideoPathBridge.CleanStaleAliases();
+        _videoSyncTimer.Tick += (_, _) => SyncVideoState();
+        _videoChromeTimer.Tick += (_, _) => TickVideoChromeHover();
+        Player.Opened += (_, _) => Dispatcher.UIThread.Post(MarkVideoReady);
+        Player.Playing += (_, _) => Dispatcher.UIThread.Post(() => { _vm.VideoIsPlaying = true; MarkVideoReady(); });
+        Player.Paused += (_, _) => Dispatcher.UIThread.Post(() => _vm.VideoIsPlaying = false);
+        Player.Ended += (_, _) => Dispatcher.UIThread.Post(() =>
+        {
+            _vm.VideoIsPlaying = false;
+            _vm.VideoPositionSeconds = 0;
+        });
+        _vm.PropertyChanged += OnViewModelPropertyChanged;
+        // 隧道阶段先截获视频快捷键，避免 ← → 被「上一张/下一张」的 KeyBinding 抢走
+        AddHandler(KeyDownEvent, OnVideoKeyDown, RoutingStrategies.Tunnel, handledEventsToo: true);
+
+        // 进度条拖动：必须用 Tunnel + handledEventsToo 挂。
+        // Slider 在类处理里就把 PointerPressed/Released 标成 Handled，XAML 上直接挂的回调永远收不到，
+        // 于是 _videoScrubbing 一直 false → 100ms 同步定时器把播放位置写回 Value → 拖动时拇指被弹回去，
+        // 松手也没有 Seek，表现出来就是"进度条拖不动"。
+        VideoProgress.AddHandler(PointerPressedEvent, OnVideoScrubStart,
+            RoutingStrategies.Tunnel, handledEventsToo: true);
+        VideoProgress.AddHandler(PointerReleasedEvent, OnVideoScrubRelease,
+            RoutingStrategies.Tunnel, handledEventsToo: true);
+        VideoProgress.AddHandler(PointerCaptureLostEvent, OnVideoScrubCaptureLost,
+            RoutingStrategies.Tunnel, handledEventsToo: true);
+
+        // UI 线程兜底：布局 / 模板过程中抛的异常（例如 native 子窗口创建失败）默认会直接终止进程。
+        // 视频模式下把它接住并降级到系统播放器，至少让人看得到画面而不是秒退。
+        Dispatcher.UIThread.UnhandledException += OnUiThreadUnhandledException;
+    }
+
+    private void OnUiThreadUnhandledException(object? sender, DispatcherUnhandledExceptionEventArgs e)
+    {
+        App.WriteDiag("ui-exception", e.Exception?.ToString() ?? "(null)");
+
+        // 只在视频模式下兜底；其它异常维持原样，免得把真正的 bug 吞掉。
+        if (!_vm.VideoMode) return;
+
+        // 优先用用户原始路径：VideoSource 可能在临时 vlink 链接上（中文路径桥接产物），
+        // 拿它开系统播放器会显示 v-xxxx.mp4 这种临时名，而且链接随后就会被清掉。
+        string? path = _vm.VideoPendingPath;
+        if (string.IsNullOrEmpty(path))
+        {
+            var source = _vm.VideoSource;
+            try { if (!string.IsNullOrEmpty(source)) path = new Uri(source).LocalPath; } catch { }
+        }
+
+        var msg = e.Exception?.Message ?? "未知错误";
+        e.Handled = true;
+        _vm.AbortVideo();
+
+        if (path != null && File.Exists(path))
+            _vm.OpenVideoExternal(path, $"内嵌播放异常：{msg}");
+        else
+            _vm.ReportVideoError(msg);
     }
 
     private bool _syncingLayerSelection;
@@ -218,14 +284,16 @@ public partial class MainWindow : Window
             FileTypeFilter = new[] { new FilePickerFileType("图片")
             {
                 Patterns = new[] { "*.jpg","*.jpeg","*.png","*.webp","*.bmp","*.gif","*.tif","*.tiff","*.ico",
-                                   "*.heic","*.heif","*.avif","*.cr2","*.nef","*.arw","*.dng","*.raw","*.psd" }
+                                   "*.heic","*.heif","*.avif","*.cr2","*.nef","*.arw","*.dng","*.raw","*.psd",
+                                   "*.mp4","*.m4v","*.mov","*.avi","*.mkv","*.wmv","*.flv","*.webm","*.mpg","*.mpeg" }
             } }
         });
         var f = files.FirstOrDefault();
         if (f != null)
         {
             var path = f.Path.LocalPath;
-            _vm.LoadFolder(Path.GetDirectoryName(path)!, path, directOpen: true);
+            if (MainViewModel.IsVideoPath(path)) await OpenVideoSmartAsync(path);
+            else _vm.LoadFolder(Path.GetDirectoryName(path)!, path, directOpen: true);
         }
     }
 
@@ -240,6 +308,198 @@ public partial class MainWindow : Window
         });
         var fo = folders.FirstOrDefault();
         if (fo != null) _vm.LoadFolder(fo.Path.LocalPath);
+    }
+
+    // ---------- 新旧图对比 ----------
+    /// <summary>顶栏对比按钮：已在对比模式则退出；否则弹窗选一张旧图并进入对比。</summary>
+    private async void OnCompareClick(object? sender, RoutedEventArgs e)
+    {
+        if (_vm.CompareActive)
+        {
+            _vm.ExitCompareCommand.Execute(null);
+            return;
+        }
+
+        var files = await this.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+        {
+            Title = "选择要对比的旧图",
+            AllowMultiple = false,
+            FileTypeFilter = new[] { new FilePickerFileType("图片")
+            {
+                Patterns = new[] { "*.jpg","*.jpeg","*.png","*.webp","*.bmp","*.gif","*.tif","*.tiff","*.ico",
+                                   "*.heic","*.heif","*.avif","*.cr2","*.nef","*.arw","*.dng","*.raw","*.psd" }
+            } }
+        });
+        var f = files.FirstOrDefault();
+        if (f == null) return;
+
+        try
+        {
+            // 对比图只用于屏幕显示，走缩略图级解码上限（2600），避免大图占内存。
+            var bmp = await Task.Run(() => ImageLoader.LoadThumbnail(f.Path.LocalPath, 2600));
+            _vm.EnterCompare(bmp, Path.GetFileName(f.Path.LocalPath));
+        }
+        catch (Exception ex)
+        {
+            await new MessageDialog("无法打开对比图", f.Name, ex.Message).ShowDialog(this);
+        }
+    }
+
+    // ---------- 画布右键菜单 ----------
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool SystemParametersInfo(uint uiAction, uint uiParam, string pvParam, uint fWinIni);
+    private const uint SPI_SETDESKWALLPAPER = 0x0014;
+    private const uint SPIF_UPDATEINIFILE = 0x01;
+    private const uint SPIF_SENDCHANGE = 0x02;
+
+    private void OnContextCopy(object? sender, RoutedEventArgs e)
+    {
+        var bmp = _vm.CurrentDisplay;
+        if (bmp == null) return;
+        var clipboard = TopLevel.GetTopLevel(this)?.Clipboard;
+        _ = clipboard?.SetBitmapAsync(bmp);
+    }
+
+    private async void OnContextCopyPath(object? sender, RoutedEventArgs e)
+    {
+        var path = _vm.FullPath;
+        if (string.IsNullOrEmpty(path)) return;
+        var clipboard = TopLevel.GetTopLevel(this)?.Clipboard;
+        if (clipboard == null) return;
+        await clipboard.SetTextAsync(path);
+        _vm.StatusText = $"已复制路径：{path}";
+    }
+
+    private async void OnContextSaveAs(object? sender, RoutedEventArgs e) => await ExportAsync();
+
+    private void OnContextSetWallpaper(object? sender, RoutedEventArgs e)
+    {
+        var path = _vm.FullPath;
+        if (string.IsNullOrEmpty(path) || !File.Exists(path)) return;
+        try
+        {
+            var ok = SystemParametersInfo(SPI_SETDESKWALLPAPER, 0, path,
+                SPIF_UPDATEINIFILE | SPIF_SENDCHANGE);
+            _vm.StatusText = ok ? $"已设为桌面背景：{Path.GetFileName(path)}" : "设为桌面背景失败（不支持的格式或系统限制）";
+        }
+        catch (Exception ex)
+        {
+            _vm.StatusText = $"设为桌面背景失败：{ex.Message}";
+        }
+    }
+
+    private void OnContextOpenLocation(object? sender, RoutedEventArgs e)
+    {
+        var path = _vm.FullPath;
+        if (string.IsNullOrEmpty(path) || !File.Exists(path)) return;
+        try
+        {
+            Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{path}\"")
+            {
+                UseShellExecute = true,
+            });
+        }
+        catch (Exception ex)
+        {
+            _vm.StatusText = $"打开位置失败：{ex.Message}";
+        }
+    }
+
+    private async void OnContextOcr(object? sender, RoutedEventArgs e)
+    {
+        var path = _vm.FullPath;
+        if (string.IsNullOrEmpty(path)) return;
+        var plugin = _vm.Settings.OcrPluginPath;
+        if (string.IsNullOrWhiteSpace(plugin) || !File.Exists(plugin))
+        {
+            // 自动发现随项目附带的 RapidOCR 插件，省去手动配置。
+            plugin = OcrPluginService.FindDefaultPlugin();
+            if (plugin == null)
+            {
+                await new MessageDialog("文字识别需要独立插件", "OCR 插件未配置",
+                    "未找到内置的 RapidOCR 插件。请在「设置 → OCR 插件」选择一个可执行程序（约定：接收图片路径为唯一参数，把识别文字输出到 stdout）。").ShowDialog(this);
+                return;
+            }
+        }
+
+        try
+        {
+            _vm.StatusText = "正在识别文字…";
+            var text = await OcrPluginService.RecognizeAsync(plugin, path);
+            await new TextResultDialog($"文字识别 — {Path.GetFileName(path)}",
+                string.IsNullOrWhiteSpace(text) ? "（未识别到文字）" : text).ShowDialog(this);
+            _vm.StatusText = $"识别完成：{Path.GetFileName(path)}";
+        }
+        catch (Exception ex)
+        {
+            await new MessageDialog($"OCR 识别失败：{Path.GetFileName(path)}", "识别失败", ex.Message).ShowDialog(this);
+            _vm.StatusText = $"识别失败：{ex.Message}";
+        }
+    }
+
+    private async void OnContextImageSearch(object? sender, RoutedEventArgs e)
+    {
+        var path = _vm.FullPath;
+        if (string.IsNullOrEmpty(path)) return;
+        var engine = (ImageSearchEngine)_vm.ImageSearchEngineIndex;
+        _vm.StatusText = $"正在上传到{(engine == ImageSearchEngine.Bing ? "Bing" : "Google Lens")}…";
+        var msg = await ImageSearchService.SearchAsync(path, engine);
+        _vm.StatusText = msg;
+    }
+
+    private async void OnContextArchive(object? sender, RoutedEventArgs e)
+    {
+        if (string.IsNullOrWhiteSpace(_vm.Settings.ArchiveFolder) || !Directory.Exists(_vm.Settings.ArchiveFolder))
+        {
+            var folders = await this.StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
+            {
+                Title = "选择归档目录（之后固定用这个目录）",
+                AllowMultiple = false,
+            });
+            var fo = folders.FirstOrDefault();
+            if (fo == null) return;
+            _vm.Settings.ArchiveFolder = fo.Path.LocalPath;
+            SettingsService.Save(_vm.Settings);
+        }
+        try
+        {
+            _vm.ArchiveCurrent();
+        }
+        catch (Exception ex)
+        {
+            await new MessageDialog("归档失败", _vm.FileName, ex.Message).ShowDialog(this);
+        }
+    }
+
+    // ---------- 信息面板：点击复制完整路径 ----------
+    private async void OnCopyPathClick(object? sender, RoutedEventArgs e)
+    {
+        var path = _vm.FullPath;
+        if (string.IsNullOrEmpty(path)) return;
+        var clipboard = TopLevel.GetTopLevel(this)?.Clipboard;
+        if (clipboard == null) return;
+        await clipboard.SetTextAsync(path);
+        _vm.StatusText = $"已复制路径：{path}";
+    }
+
+    // ---------- 缩放：输入框 / 预设下拉 ----------
+    private void OnZoomBoxKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Enter) return;
+        if (sender is TextBox box && _vm.TryCommitZoomInput(box.Text))
+        {
+            box.Text = _vm.ZoomPercentBoxText;
+            e.Handled = true;
+        }
+    }
+
+    private void OnZoomPresetClick(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Button b && b.Tag is double pct)
+        {
+            _vm.SetZoomPercentCommand.Execute(pct);
+            ZoomPresetsButton.Flyout?.Hide();
+        }
     }
 
     // ---------- 自定义标题栏：拖拽 / 窗口控制 ----------
@@ -350,14 +610,561 @@ public partial class MainWindow : Window
         if (LayerIdOf(sender) is { } id) _vm.DeleteLayerCommand.Execute(id);
     }
 
+    // ---------- 视频播放：状态同步 / 控制条 / 看门狗 ----------
+    /// <summary>视频模式下 200ms 同步一次进度（比 PositionChanged 事件更省心，且能避开跨线程回写）。</summary>
+    private readonly DispatcherTimer _videoSyncTimer = new() { Interval = TimeSpan.FromMilliseconds(200) };
+    /// <summary>内嵌打开超时（毫秒）：超过仍未 Opened 就走系统播放器。</summary>
+    private const int VideoOpenTimeoutMs = 12_000;
+    /// <summary>打开看门狗。注意用的是线程池定时而非 DispatcherTimer——
+    /// MF 的同步 Load 会堵住 UI 线程，DispatcherTimer 那时根本没有机会触发。</summary>
+    private CancellationTokenSource? _videoWatchdogCts;
+    private volatile bool _videoReady;
+    /// <summary>挂上视频源的时间戳（Stopwatch tick），用于记录就绪耗时；0 表示尚未挂源。</summary>
+    private long _videoAttachTicks;
+    /// <summary>正在拖进度条：此时不让定时器回写位置，否则滑块会被拽回去。</summary>
+    private bool _videoScrubbing;
+
+    private void OnViewModelPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName != nameof(MainViewModel.VideoMode)) return;
+        if (_vm.VideoMode)
+        {
+            _vm.RuntimeStatusText = "";
+            _vm.HasRuntimeStatus = false;
+            _videoSyncTimer.Start();
+            _lastChromeTouchUtc = DateTime.UtcNow;
+            _videoChromeTimer.Start();
+        }
+        else
+        {
+            _videoSyncTimer.Stop();
+            _videoChromeTimer.Stop();
+            _vm.VideoChromePeek = false;
+            _vm.VideoReady = false;
+            _videoReady = false;
+            _seekRecoverToken++;   // 作废还在等待的 seek 收尾
+            // 退出视频（Esc / 返回看图）时把窗口从全屏还原，别把人锁在全屏里。
+            if (WindowState == WindowState.FullScreen) WindowState = _preFullscreenState;
+            CancelVideoWatchdog();
+        }
+    }
+
+    // ---------- 视频模式的控制条自动收起 ----------
+    // 视频画面是原生子 HWND，鼠标在它上面移动时 Avalonia 收不到 PointerMoved，
+    // 所以 hover 判定只能用系统全局光标位置轮询（160ms，开销可忽略）。
+    private readonly DispatcherTimer _videoChromeTimer = new() { Interval = TimeSpan.FromMilliseconds(160) };
+    private DateTime _lastChromeTouchUtc;
+
+    private void TickVideoChromeHover()
+    {
+        if (!_vm.VideoMode) { _videoChromeTimer.Stop(); return; }
+        if (!GetCursorPos(out var pt)) return;
+
+        // 用 Win32 拿窗口在屏幕上的物理矩形：Avalonia 的 PointToScreen 在 AOT 下有版本差异，
+        // 这里只需要一个左上角 + 尺寸，GetWindowRect 最稳。
+        if (!GetWindowRect(GetHwnd(), out var wr)) return;
+
+        var w = wr.Right - wr.Left;
+        var h = wr.Bottom - wr.Top;
+        if (w <= 0 || h <= 0) return;
+
+        var x = pt.X - wr.Left;
+        var y = pt.Y - wr.Top;
+        var inside = x >= 0 && x < w && y >= 0 && y < h;
+
+        // 判定「鼠标动没动」：光标位置变化即视为活动。
+        // 视频画面是原生子窗口，鼠标在其上移动时 Avalonia 收不到 PointerMoved，
+        // 所以只能轮询全局光标位置来判断——这也顺便让「移动即升起」在全窗口范围内生效。
+        var moved = pt.X != _lastCursorX || pt.Y != _lastCursorY;
+        _lastCursorX = pt.X;
+        _lastCursorY = pt.Y;
+
+        if (!inside)
+        {
+            // 指针离开窗口：不再算活动，静置超时后收起。
+            if (_vm.VideoChromePeek && (DateTime.UtcNow - _lastChromeTouchUtc).TotalMilliseconds > ChromeIdleMs)
+                _vm.VideoChromePeek = false;
+            return;
+        }
+
+        if (moved)
+        {
+            // 只要在界面内动一下，控制条就升起（不要求靠近边缘）。
+            _lastChromeTouchUtc = DateTime.UtcNow;
+            if (!_vm.VideoChromePeek) _vm.VideoChromePeek = true;
+        }
+        else if (_vm.VideoChromePeek && (DateTime.UtcNow - _lastChromeTouchUtc).TotalMilliseconds > ChromeIdleMs)
+        {
+            // 静止超过设定时长才收起。
+            _vm.VideoChromePeek = false;
+        }
+    }
+
+    /// <summary>控制条收起前的静止时长。</summary>
+    private const int ChromeIdleMs = 1200;
+
+    private int _lastCursorX = int.MinValue;
+    private int _lastCursorY = int.MinValue;
+
+    private IntPtr GetHwnd() => TryGetPlatformHandle()?.Handle ?? IntPtr.Zero;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativePoint { public int X; public int Y; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativeRect { public int Left; public int Top; public int Right; public int Bottom; }
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetCursorPos(out NativePoint point);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetWindowRect(IntPtr hWnd, out NativeRect rect);
+
+    private void MarkVideoReady()
+    {
+        if (_videoReady) return;   // 幂等：Opened / Playing / Duration 兜底都会调到这里
+
+        // 记录从挂源到真正就绪的耗时——这是判断「慢」还是「挂」的唯一硬证据。
+        if (_videoAttachTicks != 0)
+        {
+            var ms = (Stopwatch.GetTimestamp() - _videoAttachTicks) * 1000.0 / Stopwatch.Frequency;
+            App.WriteDiag("video-ready", $"就绪耗时 {ms:F0}ms（挂源 → Opened/Playing）");
+            _videoAttachTicks = 0;
+        }
+
+        _videoReady = true;
+        _vm.VideoReady = true;   // 供暂停水印判定：没就绪时不要盖着加载画面显示 ⏸
+        CancelVideoWatchdog();
+    }
+
+    private void CancelVideoWatchdog()
+    {
+        try { _videoWatchdogCts?.Cancel(); } catch { /* 已释放 */ }
+        _videoWatchdogCts?.Dispose();
+        _videoWatchdogCts = null;
+    }
+
+    /// <summary>
+    /// 视频打开的统一入口：体积/设置判定 → GPU 合成能力探测 → 内嵌或系统播放器。
+    /// 顺序不能颠倒：必须先把播放层显示出来让控件挂进视觉树，才拿得到 compositor；
+    /// 否则库会判定 GPU 不可用，转用 1ms CPU 抓帧（1080p 必卡）。
+    /// </summary>
+    private async Task OpenVideoSmartAsync(string path)
+    {
+        var route = _vm.DecideVideoRoute(path, out var full, out var size);
+        if (route == MainViewModel.VideoRoute.System)
+        {
+            _vm.OpenVideoExternal(full);
+            return;
+        }
+
+        _vm.EnterVideoPreparing(full);
+        _videoReady = false;
+        _vm.VideoReady = false;
+        _videoAttachTicks = 0;
+
+        // 等播放层进视觉树并完成一次合成，再探测 GPU。
+        for (var i = 0; i < 2; i++)
+            await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Render);
+        await Task.Delay(40);
+
+        // 探测期间用户可能已经按 Esc 退出。
+        if (!_vm.VideoMode) return;
+
+        var (gpuOk, why) = await ProbeGpuCompositingAsync();
+        if (!gpuOk)
+        {
+            _vm.AbortVideo();
+            _vm.OpenVideoExternal(full, $"当前渲染模式不支持 GPU 视频合成：{why}");
+            return;
+        }
+
+        if (!_vm.AttachVideoSource(out var bridgeWhy))
+        {
+            // 连 ASCII 桥接都失败（跨卷且短名不可用）：老实交系统播放器，别给黑屏。
+            _vm.AbortVideo();
+            _vm.OpenVideoExternal(full, bridgeWhy);
+            return;
+        }
+        _videoAttachTicks = Stopwatch.GetTimestamp();
+        App.WriteDiag("video-attach", "已挂源，等待 Opened/Playing");
+        StartVideoWatchdog(full);
+    }
+
+    /// <summary>
+    /// 探测 Avalonia 当前是否能做 D3D11 共享纹理合成。
+    /// 判定条件与库内 GpuVideoSession 构造函数完全一致：
+    /// 拿不到 compositor、不支持 D3D11 全局共享句柄、或缺 keyed-mutex，都只能走 CPU 抓帧。
+    /// </summary>
+    private async Task<(bool Ok, string Reason)> ProbeGpuCompositingAsync()
+    {
+        // 视觉树可能还没建好：visual 为 null 时重试，最多约 0.5 秒。
+        // 注意只对「还拿不到 visual」重试——判定为软件渲染 / 不支持共享纹理时立即返回，
+        // 那种情况再等也不会变。
+        for (var attempt = 1; attempt <= 8; attempt++)
+        {
+            var visual = ElementComposition.GetElementVisual(Player);
+            if (visual is null)
+            {
+                await Task.Delay(60);
+                continue;
+            }
+
+            try
+            {
+                var interop = await visual.Compositor.TryGetCompositionGpuInterop();
+                if (interop is null) return Fail("Avalonia 未使用 GPU 合成（可能是软件渲染）");
+                if (interop.IsLost) return Fail("GPU 设备已丢失");
+
+                var handle = KnownPlatformGraphicsExternalImageHandleTypes.D3D11TextureGlobalSharedHandle;
+                if (!interop.SupportedImageHandleTypes.Contains(handle))
+                    return Fail($"GPU 后端不支持 D3D11 共享纹理导入（支持：{string.Join(",", interop.SupportedImageHandleTypes)}）");
+
+                var caps = interop.GetSynchronizationCapabilities(handle);
+                if (!caps.HasFlag(CompositionGpuImportedImageSynchronizationCapabilities.KeyedMutex))
+                    return Fail($"GPU 后端不支持 keyed-mutex 同步（能力：{caps}）");
+
+                App.WriteDiag("gpu-probe", "OK — 内嵌播放可用");
+                return (true, "");
+            }
+            catch (Exception ex)
+            {
+                return Fail("探测异常：" + ex.Message);
+            }
+        }
+
+        return Fail("播放控件 0.5 秒内未挂进视觉树");
+
+        (bool, string) Fail(string reason)
+        {
+            App.WriteDiag("gpu-probe", "FAIL — " + reason);
+            return (false, reason);
+        }
+    }
+
+    /// <summary>
+    /// 内嵌播放看门狗：MFPlay 的创建与 Load 被库强制放在 UI 线程，异常容器 / 超大文件可能长期不返回。
+    /// 用线程池定时：即便 UI 线程正被堵住，定时器照样会到点；降级动作通过 Post 排队，
+    /// 一旦 UI 线程恢复就立刻执行——不会像 DispatcherTimer 那样彻底哑掉。
+    /// </summary>
+    private void StartVideoWatchdog(string full)
+    {
+        CancelVideoWatchdog();
+        var cts = new CancellationTokenSource();
+        _videoWatchdogCts = cts;
+
+        // 大文件 MF 读索引本来就慢，别把正常加载误判成卡死。
+        // 这里改成两级：软阈值只提示（不降级），硬阈值才真降级。
+        // 之前的单级 12s/24s 一刀切，会把「840MB 长录屏建索引慢」误判成「死」，
+        // 用户明明设了优先内嵌却被赶去系统播放器——慢 ≠ 挂。
+        var big = false;
+        try { big = new FileInfo(full).Length > 100L * 1024 * 1024; } catch { /* 读不到大小按小文件处理 */ }
+
+        var softMs = big ? VideoOpenTimeoutMs * 2 : VideoOpenTimeoutMs;   // 24s / 12s
+        var hardMs = big ? 180_000 : 60_000;                              // 3min / 1min
+
+        App.WriteDiag("video-watchdog", $"start big={big} soft={softMs}ms hard={hardMs}ms");
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                // ---- 第一级：软阈值，只更新状态栏，继续等 ----
+                await Task.Delay(softMs, cts.Token);
+                if (_videoReady) return;
+
+                Dispatcher.UIThread.Post(() =>
+                {
+                    if (_videoReady || !_vm.VideoMode) return;
+                    _vm.StatusText = $"正在解析视频索引…（已 {softMs / 1000}s，大文件较慢；可点「外链」图标转系统播放器）";
+                });
+                App.WriteDiag("video-watchdog", $"soft timeout {softMs}ms — 继续等待，未降级");
+
+                // ---- 第二级：硬阈值，才判定失败并降级 ----
+                var remain = hardMs - softMs;
+                if (remain > 0) await Task.Delay(remain, cts.Token);
+                if (_videoReady) return;
+
+                Dispatcher.UIThread.Post(() =>
+                {
+                    if (_videoReady || !_vm.VideoMode) return;
+                    App.WriteDiag("video-watchdog", $"hard timeout {hardMs}ms — 降级系统播放器");
+                    _vm.AbortVideo();
+                    _vm.OpenVideoExternal(full, $"内嵌播放 {hardMs / 1000} 秒仍未就绪");
+                });
+            }
+            catch (OperationCanceledException) { /* 正常就绪或已退出 */ }
+        });
+    }
+
+    private void SyncVideoState()
+    {
+        if (!_vm.VideoMode) return;
+
+        // 就绪兜底：个别容器 / 编码下库不抛 Opened，但 Duration 有值就说明索引已建好。
+        // 少了这条兜底，视频明明已经能播，看门狗到点照样把它踢去系统播放器。
+        if (!_videoReady && Player.Duration > TimeSpan.Zero) MarkVideoReady();
+
+        if (!_videoScrubbing)
+            _vm.VideoPositionSeconds = Player.Position.TotalSeconds;
+
+        var duration = Player.Duration.TotalSeconds;
+        if (Math.Abs(_vm.VideoDurationSeconds - duration) > 0.01)
+            _vm.VideoDurationSeconds = duration;
+
+        _vm.VideoBufferedSeconds = Player.BufferedPosition.TotalSeconds;
+        _vm.VideoBuffering = Player.IsBuffering;
+        _vm.VideoIsPlaying = Player.IsPlaying;
+
+        // 后端降级诊断：GPU 合成失败会回退成 1ms CPU 抓帧（性能灾难），这里把原因显示出来。
+        var status = Player.RuntimeStatus;
+        if (!string.IsNullOrEmpty(status) && status != _vm.RuntimeStatusText)
+        {
+            _vm.RuntimeStatusText = status;
+            _vm.HasRuntimeStatus = true;
+        }
+    }
+
+    private async Task ToggleVideoPlayAsync()
+    {
+        try { await Player.TogglePlayPause(); }
+        catch (Exception ex) { _vm.ReportVideoError(ex.Message); }
+    }
+
+    private async void OnVideoPlayPause(object? sender, RoutedEventArgs e) => await ToggleVideoPlayAsync();
+
+    private void OnVideoBackward(object? sender, RoutedEventArgs e)
+        => SeekVideoTo(Player.Position - TimeSpan.FromSeconds(10));
+
+    private void OnVideoForward(object? sender, RoutedEventArgs e)
+        => SeekVideoTo(Player.Position + TimeSpan.FromSeconds(10));
+
+    private void OnVideoMute(object? sender, RoutedEventArgs e) => _vm.VideoMuted = !_vm.VideoMuted;
+
+    /// <summary>
+    /// 视频全屏用「窗口全屏」而不是库的 native 全屏。
+    /// 库的 ToggleFullscreen 只把原生视频窗口铺满，Avalonia 那边的播放条还留在原位，
+    /// 于是出现「全屏了但底下还压着一条工具栏」。窗口全屏后，顶栏 / 底栏由 hover 折叠，
+    /// 视频自然独占整屏。
+    /// </summary>
+    private WindowState _preFullscreenState = WindowState.Normal;
+
+    private void OnVideoFullscreen(object? sender, RoutedEventArgs e)
+    {
+        if (WindowState == WindowState.FullScreen)
+        {
+            WindowState = _preFullscreenState;
+        }
+        else
+        {
+            _preFullscreenState = WindowState;
+            WindowState = WindowState.FullScreen;
+        }
+        _lastChromeTouchUtc = DateTime.UtcNow;
+    }
+
+    /// <summary>单击画面的去抖定时器：双击时用来取消待执行的单击动作。</summary>
+    private DispatcherTimer? _videoClickTimer;
+
+    /// <summary>
+    /// 单击画面 = 播放/暂停。
+    /// 用 260ms 去抖：双击时第一次按下会先挂起动作，第二次按下（ClickCount=2）
+    /// 立刻取消它，避免"双击全屏却先暂停了一下"。
+    /// </summary>
+    private void OnVideoSurfacePointerPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
+
+        if (e.ClickCount >= 2)
+        {
+            _videoClickTimer?.Stop();
+            return;
+        }
+
+        _videoClickTimer?.Stop();
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(260) };
+        _videoClickTimer = timer;
+        timer.Tick += async (_, _) =>
+        {
+            timer.Stop();
+            await ToggleVideoPlayAsync();
+        };
+        timer.Start();
+    }
+
+    /// <summary>双击画面 = 全屏 / 退出全屏（窗口全屏，与工具条按钮一致，否则底栏会留在画面上）。</summary>
+    private void OnVideoSurfaceDoubleTapped(object? sender, TappedEventArgs e)
+    {
+        OnVideoFullscreen(null, new RoutedEventArgs());
+        e.Handled = true;
+    }
+
+    private void OnVideoScrubStart(object? sender, PointerPressedEventArgs e)
+    {
+        if (!_vm.VideoMode || Player.Duration <= TimeSpan.Zero) return;
+        _videoScrubbing = true;
+    }
+
+    private void OnVideoScrubRelease(object? sender, PointerReleasedEventArgs e) => CommitVideoScrub();
+
+    private void OnVideoScrubCaptureLost(object? sender, PointerCaptureLostEventArgs e) => CommitVideoScrub();
+
+    /// <summary>松手（或指针捕获丢失）时按滑块当前值真正跳转。</summary>
+    private void CommitVideoScrub()
+    {
+        if (!_videoScrubbing) return;
+        _videoScrubbing = false;
+
+        var seconds = VideoProgress.Value;
+        if (!double.IsFinite(seconds) || seconds < 0) return;
+        SeekVideoTo(TimeSpan.FromSeconds(seconds));
+    }
+
+    /// <summary>
+    /// 统一的跳转入口：所有 seek（进度条 / 快进快退 / 快捷键）都走这里。
+    /// <para>
+    /// 为什么要额外收尾：库的 <c>Seek</c> 会把 <c>IsBuffering</c> 置 true，只有等到「seek 之后渲染的一帧」
+    /// 且距请求时间 ≥140ms 才复位。暂停状态下 MF 只出这一帧，若它来得比 140ms 早，复位逻辑就再也不触发，
+    /// 于是「正在缓冲」的遮罩永久挂住（用户看到的就是快进 10s 后一直缓冲）。
+    /// 库内 <c>PauseAsync</c> 会调用 <c>CancelSeekBuffering</c>，正好能把这个标志清掉且不动播放位置。
+    /// </para>
+    /// </summary>
+    private void SeekVideoTo(TimeSpan target)
+    {
+        if (!_vm.VideoMode) return;
+
+        var duration = Player.Duration;
+        if (duration > TimeSpan.Zero)
+        {
+            if (target < TimeSpan.Zero) target = TimeSpan.Zero;
+            if (target > duration) target = duration;
+        }
+
+        Player.Seek(target);
+
+        // 立刻把界面位置反映到目标点，否则松手后要等下一帧才有反馈。
+        _vm.VideoPositionSeconds = target.TotalSeconds;
+
+        // 防抖：连续拖动会产生多次 seek，只让最后一次做收尾。
+        var token = ++_seekRecoverToken;
+        _ = RecoverSeekBufferingAsync(token);
+    }
+
+    private int _seekRecoverToken;
+
+    /// <summary>
+    /// seek 收尾：等库自己的 2.5s 判定窗口过去，若仍在缓冲就强制复位。
+    /// 暂停 seek 是必踩的坑；播放中 seek 若因长 GOP 卡住，这条也能救回来。
+    /// </summary>
+    private async Task RecoverSeekBufferingAsync(int token)
+    {
+        try
+        {
+            // 第一档：暂停态 600ms 就够判定——MF 只会出一帧，库的 140ms 复位条件大概率错过。
+            await Task.Delay(600);
+            if (token != _seekRecoverToken || !_vm.VideoMode) return;
+            if (!Player.IsPlaying && Player.IsBuffering)
+            {
+                await Player.PauseAsync();
+                App.WriteDiag("video-seek", "暂停态 seek：缓冲标志未清除，已用 PauseAsync 复位");
+                return;
+            }
+
+            // 第二档：播放态给库完整的 2.5s 判定窗口，仍未清除才算真卡住。
+            await Task.Delay(2000);
+            if (token != _seekRecoverToken || !_vm.VideoMode) return;
+            if (!Player.IsBuffering) return;
+
+            var playing = Player.IsPlaying;
+            await Player.PauseAsync();
+            if (playing)
+            {
+                await Task.Delay(60);
+                await Player.PlayAsync();
+            }
+            App.WriteDiag("video-seek", $"seek 后缓冲标志超过 2.5s 未清除，已强制暂停{(playing ? "/恢复" : "")}");
+        }
+        catch (Exception ex)
+        {
+            App.WriteDiag("video-seek", "收尾失败：" + ex.Message);
+        }
+    }
+
+    /// <summary>视频模式快捷键：空格播放/暂停、←→ 快退快进 10s、F 全屏、M 静音。</summary>
+    private void OnVideoKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (!_vm.VideoMode) return;
+        if (e.Source is TextBox) return; // 百分比输入框里照常打字
+
+        switch (e.Key)
+        {
+            case Key.Space: _ = ToggleVideoPlayAsync(); e.Handled = true; break;
+            case Key.Left: SeekVideoTo(Player.Position - TimeSpan.FromSeconds(10)); e.Handled = true; break;
+            case Key.Right: SeekVideoTo(Player.Position + TimeSpan.FromSeconds(10)); e.Handled = true; break;
+            case Key.F: OnVideoFullscreen(null, new RoutedEventArgs()); e.Handled = true; break;
+            case Key.M: _vm.VideoMuted = !_vm.VideoMuted; e.Handled = true; break;
+        }
+    }
+
+    // ---------- 视频播放错误兜底：不让底层解码异常冒泡成崩溃 ----------
+    private void OnVideoError(object? sender, MediaErrorEventArgs e)
+    {
+        // 这条日志以前缺失：MF 立刻拒绝某个文件时，界面上只看到"跳系统播放器"，
+        // 完全不知道为什么。Message + HRESULT 是判断「容器不行」还是「解码器缺失」的唯一依据。
+        var ex = e.Exception;
+        App.WriteDiag("video-error",
+            $"msg={e.Message} | ex={ex?.GetType().Name}: {ex?.Message} | hr=0x{ex?.HResult:X8} | src={_vm.VideoSource}");
+
+        // 事件可能来自后台线程，切回 UI 线程更新状态并退出视频模式。
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (!_vm.VideoMode) return;
+            var msg = e.Exception?.Message ?? e.Message;
+            var source = _vm.VideoSource;
+            string? path = null;
+            try { if (!string.IsNullOrEmpty(source)) path = new Uri(source).LocalPath; } catch { }
+
+            _vm.AbortVideo();
+
+            // 解码失败不等于看不了：先把文件交系统播放器，用户至少能看到画面。
+            if (path != null && File.Exists(path) && _vm.OpenVideoExternal(path, $"内嵌播放失败：{msg}"))
+                return;
+
+            _vm.ReportVideoError(msg);
+        });
+    }
+
+    // ---------- 手动转系统播放器：不用等看门狗超时 ----------
+    private void OnVideoOpenExternal(object? sender, RoutedEventArgs e)
+    {
+        // 优先用用户原始路径：VideoSource 可能在临时 vlink 链接上（中文路径桥接产物），
+        // 拿它开系统播放器会显示 v-xxxx.mp4 这种临时名，而且链接随后就会被清掉。
+        string? path = _vm.VideoPendingPath;
+        if (string.IsNullOrEmpty(path))
+        {
+            var source = _vm.VideoSource;
+            try { if (!string.IsNullOrEmpty(source)) path = new Uri(source).LocalPath; } catch { }
+        }
+        if (path == null || !File.Exists(path)) { _vm.ReportVideoError("找不到视频文件路径"); return; }
+
+        _vm.OpenVideoExternal(path, "已手动切换到系统播放器");
+    }
+
     // ---------- 拖拽打开 ----------
-    private void OnDrop(object? sender, DragEventArgs e)
+    private async void OnDrop(object? sender, DragEventArgs e)
     {
         var items = e.DataTransfer.TryGetFiles();
         if (items == null) return;
 
         // 文件夹优先于文件；多张图片一起拖入也走同一条路
         var paths = items.Select(x => x.Path.LocalPath).ToList();
+        if (paths.Count == 1 && MainViewModel.IsVideoPath(paths[0]))
+        {
+            await OpenVideoSmartAsync(paths[0]);
+            return;
+        }
         if (paths.Count > 0)
         {
             _vm.OpenPaths(paths);
@@ -376,7 +1183,12 @@ public partial class MainWindow : Window
         if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
         Show();
         Activate();
-        _vm.OpenPaths(list);
+
+        // 单个视频（双击关联 / 命令行 / 第二实例转发）也要走视频流程，不能当图片加载。
+        if (list.Count == 1 && MainViewModel.IsVideoPath(list[0]))
+            _ = OpenVideoSmartAsync(list[0]);
+        else
+            _vm.OpenPaths(list);
     }
 
     // ---------- 画布指针交互：创建/平移标注 ----------
@@ -390,6 +1202,20 @@ public partial class MainWindow : Window
     {
         if (_vm.CurrentDisplay == null) return;
         var screen = e.GetPosition(ImageView);
+
+        // 对比模式：优先命中分割线手柄（中点平移 / 两端旋转），不吃掉则维持看图交互
+        if (_vm.CompareActive)
+        {
+            _compareHandle = ImageView.HitTestCompareHandle(screen);
+            if (_compareHandle != CompareHandle.None)
+            {
+                _drag = DragMode.CompareLine;
+                e.Pointer.Capture(ImageView);
+                e.Handled = true;
+                return;
+            }
+        }
+
         var doc = ToDoc(screen);
 
         if (_vm.CurrentTool == ToolType.Select)
@@ -420,7 +1246,13 @@ public partial class MainWindow : Window
         if (_drag == DragMode.None) return;
         var screen = e.GetPosition(ImageView);
 
-        if (_drag == DragMode.Pan)
+        if (_drag == DragMode.CompareLine)
+        {
+            var (angle, offset) = ImageView.ComputeCompareFromDrag(screen, _compareHandle);
+            _vm.CompareAngle = angle;
+            _vm.CompareOffset = offset;
+        }
+        else if (_drag == DragMode.Pan)
         {
             _vm.OffsetX = _offsetStart.X + (screen.X - _screenStart.X);
             _vm.OffsetY = _offsetStart.Y + (screen.Y - _screenStart.Y);
@@ -448,6 +1280,7 @@ public partial class MainWindow : Window
 
         _vm.InProgress = null;
         _penAnno = null;
+        _compareHandle = CompareHandle.None;
         _drag = DragMode.None;
         e.Pointer.Capture(null);
         e.Handled = true;

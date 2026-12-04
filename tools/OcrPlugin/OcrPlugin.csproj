@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>yuehua-ocr</AssemblyName>
+    <RootNamespace>Yuehua.OcrPlugin</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="RapidOCRSharpOnnx" Version="1.4.0" />
+    <!-- RapidOCRSharpOnnx 只拉 Managed 包（无 native dll），必须补完整包否则 OnnxRuntime 启动即 0xC0000005 -->
+    <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="1.30.0" />
+    <PackageReference Include="OpenCvSharp5.runtime.win" Version="5.0.0.20261107" />
+  </ItemGroup>
+</Project>

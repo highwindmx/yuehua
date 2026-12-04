@@ -115,6 +115,20 @@ public partial class MainViewModel : ObservableObject
     /// 不必等 ImageView 下一帧回写，避免数字滞后或看起来「不显示」。</summary>
     private double _fitBaseScale = 1;
 
+    // ---------- 缩放百分比（权威值）----------
+    /// <summary>显示缩放百分比（相对原始像素，1%~800%）。这是缩放交互的唯一权威值：
+    /// 预设框、输入框、对数滑条都读写它，再映射到 Zoom / ViewScaleMode。</summary>
+    [ObservableProperty] private double _zoomPercent = 100;
+    /// <summary>对数滑条值（0~1000），映射 1%~800%。低端不挤，符合看图直觉。</summary>
+    [ObservableProperty] private double _zoomSliderValue;
+    /// <summary>百分比输入框文本（可编辑，回车 / 失焦提交）。</summary>
+    [ObservableProperty] private string _zoomPercentBoxText = "100%";
+    /// <summary>抑制百分比 ↔ 滑条 ↔ 输入框的循环同步。</summary>
+    private bool _suppressZoomSync;
+    /// <summary>13 档预设缩放比例（相对原始像素）。</summary>
+    public IReadOnlyList<double> ZoomPresets { get; } = new[]
+        { 10.0, 25, 50, 75, 100, 150, 200, 300, 400, 500, 600, 700, 800 };
+
     [ObservableProperty] private ToolType _currentTool = ToolType.Select;
     [ObservableProperty] private string _currentColor = "#FFFF0000";
     [ObservableProperty] private double _strokeWidth = 3;
@@ -137,17 +151,55 @@ public partial class MainViewModel : ObservableObject
     // 默认打开即「纯看图」：侧边面板与缩略图条均隐藏，打开大文件夹更轻快；需要时再点顶栏按钮唤出。
     [ObservableProperty] private bool _panelVisible = false;
     /// <summary>侧边面板整体可见性：常显时需用户开启，专注模式（UiVisible=false）下一并隐藏，避免留下空白面板。</summary>
-    public bool PanelChromeVisible => PanelVisible && UiVisible;
+    public bool PanelChromeVisible => PanelVisible && UiVisible && !VideoMode;
     [ObservableProperty] private bool _thumbsVisible = false;
     [ObservableProperty] private bool _isDark = true;
     /// <summary>底部工具条是否可见（关闭后可由顶栏「底部栏」按钮重新唤出）。</summary>
     [ObservableProperty] private bool _bottomBarVisible = true;
+
+    /// <summary>
+    /// 底部整条是否可见。
+    /// 图片模式跟随专注模式开关；视频模式改为「鼠标靠近窗口底部才升起」——
+    /// 视频是原生子窗口（airspace），任何浮层都盖不住它，只能让它占独立一行、按需折叠。
+    /// </summary>
+    public bool BottomChromeVisible => VideoMode ? VideoChromePeek : UiVisible;
+
+    /// <summary>
+    /// 顶部标题栏是否可见。图片模式常显（品牌 / 窗口按钮在专注模式下也要留）；
+    /// 视频模式下同样按 hover 折叠，折叠后 Row 高 0，视频区域自动铺到窗口最顶端。
+    /// </summary>
+    public bool TopChromeVisible => !VideoMode || VideoChromePeek;
+
+    /// <summary>视频模式下的「控制条临时升起」状态，由视图层的鼠标位置轮询驱动。</summary>
+    [ObservableProperty] private bool _videoChromePeek;
+
+    partial void OnVideoChromePeekChanged(bool value)
+    {
+        OnPropertyChanged(nameof(TopChromeVisible));
+        OnPropertyChanged(nameof(BottomChromeVisible));
+    }
 
     // ---------- 看图 / 标注 两种模式 ----------
     /// <summary>标注模式：默认关闭，产品定位是「先看图」，标注工具按需唤出。</summary>
     [ObservableProperty] private bool _annotateMode;
     /// <summary>右侧面板当前页：0=标注 1=信息 2=导出</summary>
     [ObservableProperty] private int _panelTabIndex = 1;
+
+    // ---------- 新旧图对比 ----------
+    /// <summary>对比图（旧图）的显示位图；为 null 表示未选过对比图。</summary>
+    [ObservableProperty] private Bitmap? _compareSource;
+    /// <summary>是否处于对比模式（需同时有当前图与对比图才有画面）。</summary>
+    [ObservableProperty] private bool _compareActive;
+    /// <summary>分割线角度：0 = 竖线，90 = 横线，任意角度可旋转。</summary>
+    [ObservableProperty] private double _compareAngle;
+    /// <summary>分割线沿法向偏移（-0.5..0.5，按图片长边比例）。</summary>
+    [ObservableProperty] private double _compareOffset;
+    /// <summary>新旧左右 / 上下互换。</summary>
+    [ObservableProperty] private bool _compareFlip;
+    /// <summary>对比时是否显示当前图的标注（只画在新图一侧）。</summary>
+    [ObservableProperty] private bool _showCompareAnnotations = true;
+    /// <summary>对比图文件名（工具条上提示用户当前对比的是哪张）。</summary>
+    [ObservableProperty] private string _compareName = "";
 
     // 导出 UI 绑定包装（类型对齐 Avalonia 控件，导出时同步进 ExportOpts）
     [ObservableProperty] private double _exportTargetWidth = 1920;
@@ -221,6 +273,8 @@ public partial class MainViewModel : ObservableObject
     };
 
     public LoadedImage? Current => _current;
+    /// <summary>当前图片的完整路径（信息面板点击复制用）。</summary>
+    public string FullPath => _current?.Path ?? "";
     // 每次取一个新列表引用：撤销 / 重做会原地清空再填充 _engine.Layers（同一对象），
     // 若直接返回该引用，绑定会因「引用未变」而跳过更新，导致画布与图层列表不刷新。
     // 返回副本可保证属性变更通知后界面重新绑定。
@@ -239,7 +293,15 @@ public partial class MainViewModel : ObservableObject
 
     // ---------- 派生 UI 属性（状态栏 / 面板可见性联动）----------
     public string PositionText => ImageCount > 0 ? $"{CurrentIndex + 1} / {ImageCount}" : "—";
-    public string ZoomPercentText => $"{(int)Math.Round(_fitBaseScale * Zoom * 100)}%";
+    public string ZoomPercentText => $"{(int)Math.Round(ZoomPercent)}%";
+    /// <summary>重置 / 1:1 轮换按钮的提示：当前处于适应窗口时提示切到原始像素，反之亦然。</summary>
+    public string FitToggleTip => ViewScaleMode == ScaleMode.Uniform
+        ? "当前：适应画布 → 点击切到原始像素 1:1"
+        : "当前：原始像素 1:1 → 点击切到适应画布";
+    /// <summary>是否处于适应窗口模式（轮换按钮图标切换用）。</summary>
+    public bool IsFitMode => ViewScaleMode == ScaleMode.Uniform;
+    /// <summary>是否处于原始像素模式。</summary>
+    public bool IsActualMode => ViewScaleMode == ScaleMode.Actual;
     public bool HasMultiple => ImageCount > 1;
     public bool HasAnnotations => _engine.Layers.Any(l => l.Items.Count > 0);
     public bool IsEffectTool => CurrentTool is ToolType.Mosaic or ToolType.Blur;
@@ -299,6 +361,45 @@ public partial class MainViewModel : ObservableObject
     /// <summary>设置对话框里「延时」滑块的可用条件。</summary>
     public bool IsIdleFade => RevealMode == ToolbarRevealMode.IdleFade;
 
+    /// <summary>以图搜图引擎：0=Google Lens 1=Bing（设置对话框绑定）。</summary>
+    public int ImageSearchEngineIndex
+    {
+        get => Math.Clamp(Settings.ImageSearchEngine, 0, 1);
+        set
+        {
+            Settings.ImageSearchEngine = Math.Clamp(value, 0, 1);
+            SettingsService.Save(Settings);
+            OnPropertyChanged();
+        }
+    }
+
+    /// <summary>视频打开方式：0=自动 1=始终内嵌 2=始终系统播放器（设置对话框绑定）。</summary>
+    public int VideoOpenModeIndex
+    {
+        get => Math.Clamp(Settings.VideoOpenMode, 0, 2);
+        set
+        {
+            Settings.VideoOpenMode = Math.Clamp(value, 0, 2);
+            SettingsService.Save(Settings);
+            OnPropertyChanged();
+        }
+    }
+
+    /// <summary>内嵌播放质量：0=原画 1=高清 2=均衡 3=流畅（设置对话框绑定）。</summary>
+    public int VideoQualityIndex
+    {
+        get => Math.Clamp(Settings.VideoQuality, 0, 3);
+        set
+        {
+            var v = Math.Clamp(value, 0, 3);
+            if (Settings.VideoQuality == v) return;
+            Settings.VideoQuality = v;
+            SettingsService.Save(Settings);
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(VideoQuality));
+        }
+    }
+
     // ---------- 卡片外观：浮动=圆角+阴影+半透明，固定=贴边+方角 ----------
     public CornerRadius ToolboxRadius => ToolboxFloating ? new CornerRadius(10) : new CornerRadius(0);
     public CornerRadius ThumbsRadius => ThumbsFloating ? new CornerRadius(10) : new CornerRadius(0);
@@ -339,8 +440,8 @@ public partial class MainViewModel : ObservableObject
 
     // ---------- 淡出 / 隐藏：只作用于浮动卡片；固定卡片恒不透明、恒可点击 ----------
     /// <summary>专注模式（F11）下浮动工具条一并隐藏，画面只留图像本身。</summary>
-    public bool ToolboxVisible => UiVisible && AnnotateMode;
-    public bool ThumbsBarVisible => UiVisible && ThumbsVisible;
+    public bool ToolboxVisible => UiVisible && AnnotateMode && !VideoMode;
+    public bool ThumbsBarVisible => UiVisible && ThumbsVisible && !VideoMode;
 
     // 悬浮卡片本身的半透明由画刷（YhGlassPanel）负责，这里只管「显示 / 隐藏」，
     // 所以可见时保持 1.0：图标与文字不被整体降透明度，玻璃感来自底下的 alpha。
@@ -472,12 +573,90 @@ public partial class MainViewModel : ObservableObject
         // 滚轮 / +/- 缩放立即反映到百分比，不等渲染帧。
         // 注意不能用旧的 DisplayScale 除以新 Zoom 去反推基准（会互相抵消，数字不动）；
         // 基准保持上次校准值，等 ImageView 下一帧回写 DisplayScale 时再校准。
+        if (_suppressZoomSync) return;
+        _suppressZoomSync = true;
+        ZoomPercent = Math.Clamp(_fitBaseScale * value * 100, 1, 800);
+        ZoomPercentBoxText = $"{(int)Math.Round(ZoomPercent)}%";
+        ZoomSliderValue = PercentToSlider(ZoomPercent);
+        _suppressZoomSync = false;
         OnPropertyChanged(nameof(ZoomPercentText));
     }
     partial void OnDisplayScaleChanged(double value)
     {
         if (Zoom > 0) _fitBaseScale = value / Zoom;
         OnPropertyChanged(nameof(ZoomPercentText));
+    }
+
+    partial void OnViewScaleModeChanged(ScaleMode value)
+    {
+        OnPropertyChanged(nameof(FitToggleTip));
+        OnPropertyChanged(nameof(IsFitMode));
+        OnPropertyChanged(nameof(IsActualMode));
+    }
+
+    partial void OnZoomPercentChanged(double value)
+    {
+        if (_suppressZoomSync) return;
+        _suppressZoomSync = true;
+        ZoomPercentBoxText = $"{(int)Math.Round(value)}%";
+        ZoomSliderValue = PercentToSlider(value);
+        _suppressZoomSync = false;
+    }
+
+    partial void OnZoomSliderValueChanged(double value)
+    {
+        if (_suppressZoomSync) return;
+        var pct = SliderToPercent(value);
+        _suppressZoomSync = true;
+        ZoomPercent = pct;
+        ZoomPercentBoxText = $"{(int)Math.Round(pct)}%";
+        _suppressZoomSync = false;
+        ApplyZoomPercent(pct);
+    }
+
+    private static double PercentToSlider(double percent)
+        => 1000.0 * Math.Log(Math.Clamp(percent, 1, 800)) / Math.Log(800);
+
+    private static double SliderToPercent(double slider)
+        => Math.Clamp(Math.Exp(Math.Clamp(slider, 0, 1000) / 1000.0 * Math.Log(800)), 1, 800);
+
+    /// <summary>
+    /// 把目标百分比换算成 Zoom 并应用。适应窗口模式下基准是 fitBaseScale，
+    /// 1:1 模式下基准是 1 —— 两种模式都要让实际显示比例等于目标百分比。
+    /// </summary>
+    private void ApplyZoomPercent(double percent)
+    {
+        var target = Math.Clamp(percent, 1, 800) / 100.0;
+        var baseScale = ViewScaleMode == ScaleMode.Uniform ? _fitBaseScale : 1.0;
+        if (baseScale <= 0) baseScale = 1;
+        _suppressZoomSync = true;
+        Zoom = target / baseScale;
+        _suppressZoomSync = false;
+    }
+
+    /// <summary>设置缩放百分比（预设按钮 / 输入框 / 滑条共用）。</summary>
+    [RelayCommand]
+    private void SetZoomPercent(double percent)
+    {
+        var pct = Math.Clamp(percent, 1, 800);
+        _suppressZoomSync = true;
+        ZoomPercent = pct;
+        ZoomPercentBoxText = $"{(int)Math.Round(pct)}%";
+        ZoomSliderValue = PercentToSlider(pct);
+        _suppressZoomSync = false;
+        ApplyZoomPercent(pct);
+    }
+
+    /// <summary>输入框提交：接受「150」「150%」「1.5」等写法；「1.5」按倍数理解为 150%。</summary>
+    public bool TryCommitZoomInput(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return false;
+        var s = text.Trim().TrimEnd('%').Trim();
+        if (!double.TryParse(s, out var v)) return false;
+        // 纯小数（<1）视为倍数：0.5 → 50%；否则直接是百分比
+        if (v > 0 && v < 1) v *= 100;
+        SetZoomPercentCommand.Execute(Math.Clamp(v, 1, 800));
+        return true;
     }
     partial void OnCurrentToolChanged(ToolType value) => OnPropertyChanged(nameof(IsEffectTool));
     partial void OnCurrentColorChanged(string value) => SyncColorBrush();
@@ -495,6 +674,7 @@ public partial class MainViewModel : ObservableObject
         OnPropertyChanged(nameof(ToolboxVisible));
         OnPropertyChanged(nameof(ThumbsBarVisible));
         OnPropertyChanged(nameof(PanelChromeVisible));
+        OnPropertyChanged(nameof(BottomChromeVisible));
     }
 
     partial void OnPanelVisibleChanged(bool value)
@@ -833,6 +1013,7 @@ public partial class MainViewModel : ObservableObject
         _current = loaded;
         CurrentDisplay = loaded.Display;
         FileName = Path.GetFileName(path);
+        OnPropertyChanged(nameof(FullPath));
         Exif = loaded.Exif;
         ExifList = loaded.Exif.Select(kv => new ExifEntry { Key = kv.Key, Value = kv.Value }).ToList();
         // ICO 等多帧容器：明确标注「显示的是最大那一帧」，避免把 256 × 256 误认为文件只有一个尺寸
@@ -855,6 +1036,13 @@ public partial class MainViewModel : ObservableObject
 
         Zoom = 1; OffsetX = 0; OffsetY = 0; Rotation = 0;
         FlipX = false; FlipY = false; ViewScaleMode = ScaleMode.Uniform;
+        // 换图后 fit 基准会变；先按 100% 占位，ImageView 下一帧回写 DisplayScale 后校准。
+        _fitBaseScale = 1;
+        _suppressZoomSync = true;
+        ZoomPercent = 100;
+        ZoomPercentBoxText = "100%";
+        ZoomSliderValue = PercentToSlider(100);
+        _suppressZoomSync = false;
         _transformDirty = false;
 
         LoadSidecar(path);
@@ -876,16 +1064,18 @@ public partial class MainViewModel : ObservableObject
 
     // ---------- 视图变换 ----------
     [RelayCommand]
-    private void ZoomIn() => Zoom *= 1.2;
+    private void ZoomIn() => SetZoomPercentCommand.Execute(ZoomPercent * 1.2);
 
     [RelayCommand]
-    private void ZoomOut() => Zoom /= 1.2;
+    private void ZoomOut() => SetZoomPercentCommand.Execute(ZoomPercent / 1.2);
 
     [RelayCommand]
     private void Fit()
     {
         Zoom = 1; OffsetX = 0; OffsetY = 0; Rotation = 0;
         ViewScaleMode = ScaleMode.Uniform;
+        // 适应窗口后的百分比 = fit 基准 × 100；回写显示，等 ImageView 下一帧校准。
+        SyncZoomPercentFromView();
     }
 
     [RelayCommand]
@@ -893,6 +1083,27 @@ public partial class MainViewModel : ObservableObject
     {
         Zoom = 1; OffsetX = 0; OffsetY = 0; Rotation = 0;
         ViewScaleMode = ScaleMode.Actual;
+        SyncZoomPercentFromView();
+    }
+
+    /// <summary>重置视图 / 原始像素轮换：适应窗口 ↔ 1:1。</summary>
+    [RelayCommand]
+    private void ToggleFitMode()
+    {
+        if (ViewScaleMode == ScaleMode.Uniform) ActualSizeCommand.Execute(null);
+        else FitCommand.Execute(null);
+    }
+
+    /// <summary>由当前 Zoom / ViewScaleMode 反算百分比显示（不改动 Zoom）。</summary>
+    private void SyncZoomPercentFromView()
+    {
+        var baseScale = ViewScaleMode == ScaleMode.Uniform ? _fitBaseScale : 1.0;
+        var pct = Math.Clamp(baseScale * Zoom * 100, 1, 800);
+        _suppressZoomSync = true;
+        ZoomPercent = pct;
+        ZoomPercentBoxText = $"{(int)Math.Round(pct)}%";
+        ZoomSliderValue = PercentToSlider(pct);
+        _suppressZoomSync = false;
     }
 
     [RelayCommand]
@@ -934,12 +1145,408 @@ public partial class MainViewModel : ObservableObject
     [RelayCommand]
     private void ToggleAnnotate() => AnnotateMode = !AnnotateMode;
 
-    /// <summary>Esc：优先退出标注模式；已在看图模式则切换专注模式。</summary>
+    /// <summary>Esc：优先退出对比 / 标注模式；已在看图模式则切换专注模式。</summary>
     [RelayCommand]
     private void Escape()
     {
-        if (AnnotateMode) AnnotateMode = false;
+        if (VideoMode) ExitVideo();
+        else if (CompareActive) ExitCompare();
+        else if (AnnotateMode) AnnotateMode = false;
         else ToggleUi();
+    }
+
+    // ---------- 视频播放 ----------
+    /// <summary>是否处于视频播放模式（覆盖在图片画布之上）。</summary>
+    [ObservableProperty] private bool _videoMode;
+    /// <summary>当前视频源路径（本地文件）。</summary>
+    [ObservableProperty] private string? _videoSource;
+    /// <summary>当前视频文件名。</summary>
+    [ObservableProperty] private string _videoName = "";
+
+    // ----- 播放状态（由视图层订阅播放器事件回写，驱动底部视频工具条） -----
+    /// <summary>当前是否正在播放（决定按钮显示播放还是暂停图标）。</summary>
+    [ObservableProperty] private bool _videoIsPlaying;
+    /// <summary>当前播放位置（秒），进度条 OneWay 绑定源。</summary>
+    [ObservableProperty] private double _videoPositionSeconds;
+    /// <summary>总时长（秒），进度条上限。</summary>
+    [ObservableProperty] private double _videoDurationSeconds;
+    /// <summary>已缓冲位置（秒），用于提示加载进度。</summary>
+    [ObservableProperty] private double _videoBufferedSeconds;
+    /// <summary>当前是否缓冲中（Loading / 首帧等待）。</summary>
+    [ObservableProperty] private bool _videoBuffering;
+    /// <summary>播放位置文本 mm:ss / h:mm:ss。</summary>
+    [ObservableProperty] private string _videoPositionText = "00:00";
+    /// <summary>总时长文本。</summary>
+    [ObservableProperty] private string _videoDurationText = "00:00";
+    /// <summary>音量 0~1。</summary>
+    [ObservableProperty] private double _videoVolume = 1;
+    /// <summary>是否静音。</summary>
+    [ObservableProperty] private bool _videoMuted;
+    /// <summary>是否循环播放。</summary>
+    [ObservableProperty] private bool _videoLoop;
+    /// <summary>播放质量（0=原画 1=高清 2=均衡 3=流畅），默认高清以免 4K 录屏过载。</summary>
+    public NativeMedia.Avalonia.VideoPlaybackQuality VideoQuality
+        => (NativeMedia.Avalonia.VideoPlaybackQuality)Math.Clamp(Settings.VideoQuality, 0, 3);
+
+    /// <summary>视频是否已就绪（首帧已出 / 时长已拿到）。</summary>
+    [ObservableProperty] private bool _videoReady;
+
+    /// <summary>
+    /// 暂停水印：仅在「已就绪 + 已暂停 + 未在缓冲」时压在画面正中。
+    /// 少了 VideoBuffering 这一项，拖动进度条时会和水印叠在一起，看着像卡死。
+    /// </summary>
+    public bool VideoPauseMark => VideoReady && !VideoIsPlaying && !VideoBuffering;
+
+    partial void OnVideoReadyChanged(bool value) => OnPropertyChanged(nameof(VideoPauseMark));
+    partial void OnVideoIsPlayingChanged(bool value) => OnPropertyChanged(nameof(VideoPauseMark));
+    partial void OnVideoBufferingChanged(bool value) => OnPropertyChanged(nameof(VideoPauseMark));
+
+    /// <summary>播放后端运行状态（如 GPU 合成失败回退 CPU 抓帧时的诊断信息）。</summary>
+    [ObservableProperty] private string _runtimeStatusText = "";
+    /// <summary>是否有需要提示的后端状态。</summary>
+    [ObservableProperty] private bool _hasRuntimeStatus;
+
+    /// <summary>图片模式的工具条可见性（视频模式下让位给播放控制）。</summary>
+    public bool IsImageMode => !VideoMode;
+
+    partial void OnVideoModeChanged(bool value)
+    {
+        OnPropertyChanged(nameof(IsImageMode));
+        // 视频模式下让位：图片专属的侧栏 / 标注工具箱 / 缩略图条全部收起
+        OnPropertyChanged(nameof(PanelChromeVisible));
+        OnPropertyChanged(nameof(ToolboxVisible));
+        OnPropertyChanged(nameof(ThumbsBarVisible));
+        OnPropertyChanged(nameof(BottomChromeVisible));
+        OnPropertyChanged(nameof(TopChromeVisible));
+        // 进视频先给 2 秒提示：控制条从底部升起，够用户看清快捷键与「返回看图」，
+        // 之后随鼠标离开自动收起，进入纯画面状态。
+        VideoChromePeek = value;
+        if (!value)
+        {
+            // 退出视频时清空播放状态，避免下次进入残留上一次的进度。
+            VideoIsPlaying = false;
+            VideoPositionSeconds = 0;
+            VideoDurationSeconds = 0;
+            VideoBufferedSeconds = 0;
+            VideoBuffering = false;
+            VideoPositionText = "00:00";
+            VideoDurationText = "00:00";
+        }
+    }
+
+    partial void OnVideoPositionSecondsChanged(double value)
+        => VideoPositionText = FormatClock(TimeSpan.FromSeconds(Math.Max(0, value)));
+
+    partial void OnVideoDurationSecondsChanged(double value)
+        => VideoDurationText = FormatClock(TimeSpan.FromSeconds(Math.Max(0, value)));
+
+    /// <summary>秒数格式化为 mm:ss，超过一小时用 h:mm:ss。</summary>
+    public static string FormatClock(TimeSpan t)
+    {
+        if (t.TotalHours >= 1)
+            return $"{(int)t.TotalHours}:{t.Minutes:00}:{t.Seconds:00}";
+        return $"{(int)t.TotalMinutes:00}:{t.Seconds:00}";
+    }
+
+    /// <summary>常见视频扩展名（用于判断打开 / 拖入的文件是否走视频模式）。</summary>
+    private static readonly HashSet<string> VideoExts = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".mp4", ".m4v", ".mov", ".avi", ".mkv", ".wmv", ".flv", ".webm",
+        ".mpg", ".mpeg", ".3gp", ".ts", ".m2ts", ".vob", ".ogv",
+    };
+
+    public static bool IsVideoPath(string path)
+        => VideoExts.Contains(Path.GetExtension(path));
+
+    /// <summary>内嵌播放的体积上限（自动模式）。超过则交系统播放器，避免 MF 在 UI 线程同步 Load 卡死。</summary>
+    private const long EmbeddedVideoMaxBytes = 80L * 1024 * 1024;
+
+    /// <summary>
+    /// 内嵌播放的硬上限：即便是「始终内嵌」也不会越过。
+    /// 这道闸门的意义是——设置不该能让程序把自己卡死。
+    /// </summary>
+    private const long EmbeddedVideoHardLimitBytes = 1024L * 1024 * 1024;
+
+    /// <summary>视频走内嵌还是系统播放器。</summary>
+    public enum VideoRoute
+    {
+        /// <summary>阅画内嵌播放。</summary>
+        Embedded,
+        /// <summary>交系统关联播放器。</summary>
+        System,
+    }
+
+    /// <summary>待内嵌播放的视频完整路径（进入视频模式后、挂 Source 前暂存）。</summary>
+    private string? _pendingVideoFull;
+
+    /// <summary>
+    /// 按设置与文件体积决定走哪条路。只做"体积 + 设置"这一层判断，
+    /// GPU 合成能力由视图层探测后追加否决（那边拿得到 compositor）。
+    /// </summary>
+    public VideoRoute DecideVideoRoute(string path, out string full, out long size)
+    {
+        full = "";
+        size = 0;
+        try { full = Path.GetFullPath(path); }
+        catch { return VideoRoute.System; }
+        if (!File.Exists(full)) return VideoRoute.System;
+        try { size = new FileInfo(full).Length; } catch { size = 0; }
+
+        var mode = Settings.VideoOpenMode; // 0=自动 1=优先内嵌 2=始终系统
+        if (mode == 2) return VideoRoute.System;
+        if (size > EmbeddedVideoHardLimitBytes) return VideoRoute.System;
+        if (mode == 0 && size > EmbeddedVideoMaxBytes) return VideoRoute.System;
+        return VideoRoute.Embedded;
+    }
+
+    /// <summary>体积超限时给用户的解释，避免"为什么没内嵌"变成黑盒。</summary>
+    public string DescribeSystemRoute(long size)
+        => size > EmbeddedVideoHardLimitBytes
+            ? $"文件 {size / 1024 / 1024} MB 超过内嵌硬上限 1 GB"
+            : $"文件 {size / 1024 / 1024} MB 超过内嵌阈值 80 MB";
+
+    /// <summary>视频解码失败时由视图层回调，给出可读提示而不崩。</summary>
+    public void ReportVideoError(string message)
+    {
+        StatusText = $"视频播放失败：{message}（可用右键「打开所在位置」或系统播放器查看）";
+    }
+
+    /// <summary>
+    /// 用系统关联播放器打开视频，并退出内嵌模式。返回是否成功启动。
+    /// <paramref name="reason"/> 用于在状态栏说明为什么会走这条路。
+    /// </summary>
+    public bool OpenVideoExternal(string full, string? reason = null)
+    {
+        VideoMode = false;
+        VideoSource = null;
+        ReleaseVideoAlias();
+        _pendingVideoFull = null;
+        VideoName = Path.GetFileName(full);
+        FileName = VideoName;
+
+        if (Services.VideoLauncher.TryOpen(full))
+        {
+            var size = 0L;
+            try { size = new FileInfo(full).Length; } catch { }
+            var why = string.IsNullOrEmpty(reason) ? DescribeSystemRoute(size) : reason;
+            StatusText = $"已用系统播放器打开：{VideoName}（{why}）";
+            return true;
+        }
+
+        StatusText = $"无法打开视频：{VideoName}（系统没有关联的播放器）";
+        return false;
+    }
+
+    /// <summary>
+    /// 进入视频模式但暂不挂 Source。
+    /// 顺序很关键：必须先把播放层显示出来，控件才会挂进视觉树；
+    /// 视觉树没建立时库拿不到 compositor，会直接掉进 CPU 抓帧分支（必卡）。
+    /// 调用方随后探测 GPU，通过后再调 <see cref="AttachVideoSource"/>。
+    /// </summary>
+    public void EnterVideoPreparing(string full)
+    {
+        _pendingVideoFull = full;
+        VideoName = Path.GetFileName(full);
+        FileName = VideoName;
+        VideoSource = null;
+        VideoMode = true;
+        StatusText = "正在准备播放…";
+    }
+
+    /// <summary>已进入视频模式但还没挂 Source 时的文件路径（异常兜底时需要它降级）。</summary>
+    public string? VideoPendingPath => _pendingVideoFull;
+
+    /// <summary>GPU 探测通过后挂上视频源，真正开始解码。</summary>
+    /// <returns>false 表示路径无法桥接成 MF 可读形式，调用方应降级到系统播放器。</returns>
+    public bool AttachVideoSource(out string failReason)
+    {
+        failReason = "";
+        if (string.IsNullOrEmpty(_pendingVideoFull))
+        {
+            failReason = "没有待播放的视频";
+            return false;
+        }
+
+        // MF 不会解码 file:/// 里的 %XX：中文名会被它当成名叫「%E5%AE%AB...」的文件，
+        // 直接 0x80070002（找不到文件）。所以挂源前先桥接成纯 ASCII 路径。
+        var playPath = Services.VideoPathBridge.TryPrepare(_pendingVideoFull, out var why);
+        if (playPath == null)
+        {
+            failReason = $"路径含非 ASCII 字符且无法转换（{why}）";
+            Yuehua.App.WriteDiag("video-bridge", $"FAIL src={_pendingVideoFull} | {why}");
+            return false;
+        }
+        Yuehua.App.WriteDiag("video-bridge", $"OK {playPath}（源：{_pendingVideoFull}）");
+
+        _videoAliasPath = playPath == _pendingVideoFull ? null : playPath;
+        // MF 的 IMFMediaEngine.SetSource 期望 URI：传规范化 file:/// 而非裸 Windows 路径，
+        // 否则含中文 / 空格的路径会让它解析失败甚至崩溃。
+        VideoSource = new Uri(playPath).AbsoluteUri;
+        // 文件名已经在标题栏（FileName = VideoName），底部状态栏不再重复"正在播放：xxx"。
+        StatusText = "";
+        return true;
+    }
+
+    /// <summary>为中文路径临时创建的 ASCII 链接路径（退出播放时清理）。</summary>
+    private string? _videoAliasPath;
+
+    private void ReleaseVideoAlias()
+    {
+        Services.VideoPathBridge.ReleaseAlias(_videoAliasPath);
+        _videoAliasPath = null;
+    }
+
+    /// <summary>取消未完成的进入流程（GPU 不可用 / 超时），回到图片。</summary>
+    public void AbortVideo()
+    {
+        _pendingVideoFull = null;
+        VideoSource = null;
+        ReleaseVideoAlias();
+        VideoMode = false;
+    }
+
+    /// <summary>打开一个视频文件（兼容旧入口）：内部按新流程直接判定，不内嵌就交系统播放器。</summary>
+    public void OpenVideo(string path)
+    {
+        var route = DecideVideoRoute(path, out var full, out var size);
+        if (route == VideoRoute.System) { OpenVideoExternal(full); return; }
+        EnterVideoPreparing(full);
+        if (!AttachVideoSource(out var why)) OpenVideoExternal(full, why);
+    }
+
+    /// <summary>退出视频模式，回到图片查看。</summary>
+    [RelayCommand]
+    private void ExitVideo()
+    {
+        _pendingVideoFull = null;
+        VideoMode = false;
+        VideoSource = null;
+        ReleaseVideoAlias();
+        VideoName = "";
+        StatusText = CurrentDisplay == null
+            ? "阅画 Yuehua — 拖入图片或点击「打开」"
+            : FileName;
+    }
+
+    // ---------- 文件归档：剪切当前图到固定目录 ----------
+    /// <summary>归档目录（来自设置）。空表示尚未设置。</summary>
+    public string ArchiveFolder => Settings.ArchiveFolder;
+
+    /// <summary>设置对话框改完归档目录后调用，刷新界面绑定。</summary>
+    public void RefreshArchiveFolder() => OnPropertyChanged(nameof(ArchiveFolder));
+
+    /// <summary>OCR 插件路径（来自设置）。</summary>
+    public string OcrPluginPath => Settings.OcrPluginPath;
+    /// <summary>设置对话框改完 OCR 插件路径后刷新绑定。</summary>
+    public void RefreshOcrPluginPath() => OnPropertyChanged(nameof(OcrPluginPath));
+
+    /// <summary>
+    /// 把当前图片「剪切」到归档目录：先退出对比（避免引用即将失效的位图），
+    /// 再移动文件、从列表移除并跳到下一张。目标重名时自动加序号，绝不覆盖。
+    /// 返回移动后的完整路径；失败抛异常由视图层提示。
+    /// </summary>
+    public string ArchiveCurrent()
+    {
+        if (_current == null || string.IsNullOrEmpty(_current.Path)) return "";
+        var src = _current.Path;
+        if (!File.Exists(src)) throw new FileNotFoundException("当前图片文件不存在", src);
+        var dir = Settings.ArchiveFolder;
+        if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir))
+            throw new DirectoryNotFoundException("归档目录未设置或不存在");
+
+        if (CompareActive) ExitCompare();
+
+        var name = Path.GetFileName(src);
+        var dst = Path.Combine(dir, name);
+        if (string.Equals(Path.GetFullPath(src), Path.GetFullPath(dst), StringComparison.OrdinalIgnoreCase))
+            throw new IOException("当前图片已在归档目录中");
+
+        // 重名不覆盖：追加 _1 / _2 …
+        if (File.Exists(dst))
+        {
+            var stem = Path.GetFileNameWithoutExtension(name);
+            var ext = Path.GetExtension(name);
+            for (var i = 1; ; i++)
+            {
+                dst = Path.Combine(dir, $"{stem}_{i}{ext}");
+                if (!File.Exists(dst)) break;
+            }
+        }
+
+        File.Move(src, dst);
+        _cache.Invalidate(src);
+
+        // 从文件列表移除并跳到相邻一张
+        var idx = _files.FindIndex(f => string.Equals(Path.GetFullPath(f), Path.GetFullPath(src), StringComparison.OrdinalIgnoreCase));
+        if (idx >= 0)
+        {
+            _files.RemoveAt(idx);
+            ImageCount = _files.Count;
+            if (_files.Count == 0)
+            {
+                _current = null;
+                CurrentDisplay = null;
+                CurrentIndex = -1;
+                FileName = "";
+                OnPropertyChanged(nameof(FullPath));
+                StatusText = $"已归档：{Path.GetFileName(dst)}（文件夹已空）";
+            }
+            else
+            {
+                var next = Math.Min(idx, _files.Count - 1);
+                _ = ShowImageAsync(next);
+            }
+            _thumbsBuilt = false;
+            BuildThumbnailsAsync();
+        }
+        StatusText = $"已归档：{Path.GetFileName(dst)}";
+        return dst;
+    }
+
+    // ---------- 新旧图对比 ----------
+    /// <summary>由视图层选好对比图后调用：设置位图并进入对比模式，分割线复位为竖直居中。</summary>
+    public void EnterCompare(Bitmap compareBitmap, string name)
+    {
+        CompareSource = compareBitmap;
+        CompareName = name;
+        CompareActive = true;
+        CompareAngle = 0;
+        CompareOffset = 0;
+        CompareFlip = false;
+        StatusText = $"对比模式：当前图 ↔ {name}  ·  拖动分割线中点的手柄平移，两端手柄旋转";
+    }
+
+    /// <summary>退出对比模式（不释放位图：可能再次进入，且由 GC 回收）。</summary>
+    [RelayCommand]
+    private void ExitCompare()
+    {
+        CompareActive = false;
+        StatusText = CurrentDisplay == null
+            ? "阅画 Yuehua — 拖入图片或点击「打开」"
+            : FileName;
+    }
+
+    /// <summary>对比开关键：有对比图时切换进出。</summary>
+    [RelayCommand]
+    private void ToggleCompare()
+    {
+        if (CompareActive) ExitCompare();
+        else if (CompareSource != null) EnterCompare(CompareSource, CompareName);
+    }
+
+    /// <summary>分割线复位：竖直居中。</summary>
+    [RelayCommand]
+    private void ResetCompareLine()
+    {
+        CompareAngle = 0;
+        CompareOffset = 0;
+    }
+
+    /// <summary>分割线转 90°（在竖 / 横之间切换）。</summary>
+    [RelayCommand]
+    private void RotateCompareLine()
+    {
+        CompareAngle = (CompareAngle + 90) % 360;
     }
 
     [RelayCommand]

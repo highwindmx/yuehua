@@ -6,6 +6,7 @@
         <ResourceDictionary>
             <ResourceDictionary.MergedDictionaries>
                 <ResourceInclude Source="avares://Yuehua/Styles/Icons.axaml"/>
+                <ResourceInclude Source="avares://NativeMedia.Avalonia/Themes/Generic.axaml"/>
             </ResourceDictionary.MergedDictionaries>
         </ResourceDictionary>
     </Application.Resources>

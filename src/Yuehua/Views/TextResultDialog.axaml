@@ -1,0 +1,39 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="Yuehua.Views.TextResultDialog"
+        Title="识别结果"
+        Width="520" Height="400"
+        MinWidth="340" MinHeight="220"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource YhPanel}"
+        ExtendClientAreaToDecorationsHint="True"
+        WindowDecorations="BorderOnly">
+
+  <Grid RowDefinitions="34,*,Auto">
+    <Border Grid.Row="0" Background="{DynamicResource YhGlassBar}"
+            BorderThickness="0,0,0,1" BorderBrush="{DynamicResource YhGlassEdge}"
+            PointerPressed="OnTitleBarPointerPressed">
+      <Grid ColumnDefinitions="*,Auto" Margin="10,0,6,0">
+        <TextBlock Grid.Column="0" Text="识别结果" FontWeight="SemiBold"
+                   FontSize="12.5" VerticalAlignment="Center"/>
+        <Button Grid.Column="1" Classes="win" Width="30" Height="30" Click="OnCloseClick"
+                ToolTip.Tip="关闭">
+          <Path Classes="icon win" Data="{StaticResource ic_close}"/>
+        </Button>
+      </Grid>
+    </Border>
+
+    <TextBox Grid.Row="1" x:Name="ResultBox" Margin="12" AcceptsReturn="True"
+             IsReadOnly="True" TextWrapping="Wrap" FontSize="12.5"
+             VerticalAlignment="Stretch" HorizontalAlignment="Stretch"
+             ScrollViewer.VerticalScrollBarVisibility="Auto"/>
+
+    <Border Grid.Row="2" Padding="12,8" Background="{DynamicResource YhChrome}"
+            BorderThickness="0,1,0,0" BorderBrush="{DynamicResource YhBorder}">
+      <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+        <Button Classes="mini" Content="复制结果" Height="26" Click="OnCopyClick"/>
+        <Button Classes="accent" Content="关闭" Height="26" Width="70" Click="OnCloseClick"/>
+      </StackPanel>
+    </Border>
+  </Grid>
+</Window>

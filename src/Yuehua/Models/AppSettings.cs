@@ -31,4 +31,30 @@ public class AppSettings
     public double? ToolboxY { get; set; }
     public double? ThumbsX { get; set; }
     public double? ThumbsY { get; set; }
+
+    // ---------- 文件归档 ----------
+    /// <summary>「剪切到归档目录」的目标文件夹；空表示尚未设置，首次使用时弹窗选。</summary>
+    public string ArchiveFolder { get; set; } = "";
+
+    // ---------- OCR 插件 ----------
+    /// <summary>独立 OCR 插件可执行文件路径。为空则未配置，点 OCR 菜单会提示去设置。</summary>
+    public string OcrPluginPath { get; set; } = "";
+
+    // ---------- 视频 ----------
+    /// <summary>以图搜图引擎：0=Google Lens 1=Bing。</summary>
+    public int ImageSearchEngine { get; set; }
+
+    /// <summary>
+    /// 视频打开方式：0=自动（≤80MB 且 GPU 合成可用才内嵌）1=优先内嵌（≤1GB，仍需 GPU 合成可用）
+    /// 2=始终系统播放器。
+    /// 内嵌播放受制于 Windows Media Foundation 把 Load 放在 UI 线程、以及必须走 D3D11 共享纹理合成，
+    /// 因此体积超限或 GPU 不可用时一律降级系统播放器——设置不该能让程序把自己卡死。
+    /// </summary>
+    public int VideoOpenMode { get; set; }
+
+    /// <summary>
+    /// 内嵌播放质量：0=原画 1=高清(≤1920×1080@60) 2=均衡(≤1280×720@30) 3=流畅(≤960×540@24)。
+    /// 默认高清：原画对 4K 录屏会把解码 + 合成压力顶满，高清档肉眼几乎无差别但稳得多。
+    /// </summary>
+    public int VideoQuality { get; set; } = 1;
 }

@@ -70,6 +70,74 @@
           </StackPanel>
         </Border>
 
+        <!-- 文件归档 -->
+        <Border Classes="card">
+          <StackPanel Spacing="7">
+            <TextBlock Text="文件归档" FontWeight="SemiBold" FontSize="12"/>
+            <TextBlock Text="右键画布的「移动至目录」会把当前图片移动到这里；目标重名时自动加序号，不覆盖。"
+                       Classes="dim" FontSize="10.5" TextWrapping="Wrap" Opacity="0.85"/>
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
+              <TextBlock Grid.Column="0" Text="{Binding ArchiveFolder}" Classes="dim" FontSize="10.5"
+                         VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                         ToolTip.Tip="{Binding ArchiveFolder}"/>
+              <Button Grid.Column="1" Classes="mini" Width="56" Height="26" Content="选择…"
+                      Click="OnPickArchiveFolder" ToolTip.Tip="选择归档目录"/>
+            </Grid>
+          </StackPanel>
+        </Border>
+
+        <!-- OCR 插件 -->
+        <Border Classes="card">
+          <StackPanel Spacing="7">
+            <TextBlock Text="OCR 插件" FontWeight="SemiBold" FontSize="12"/>
+            <TextBlock Text="文字识别通过独立插件完成，主程序不内置模型。插件约定：接收图片路径为唯一参数，把识别文本写到标准输出（stdout）。"
+                       Classes="dim" FontSize="10.5" TextWrapping="Wrap" Opacity="0.85"/>
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
+              <TextBlock Grid.Column="0" Text="{Binding OcrPluginPath}" Classes="dim" FontSize="10.5"
+                         VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                         ToolTip.Tip="{Binding OcrPluginPath}"/>
+              <Button Grid.Column="1" Classes="mini" Width="56" Height="26" Content="选择…"
+                      Click="OnPickOcrPlugin" ToolTip.Tip="选择 OCR 插件可执行程序"/>
+            </Grid>
+          </StackPanel>
+        </Border>
+
+        <!-- 以图搜图 / 视频 -->
+        <Border Classes="card">
+          <StackPanel Spacing="7">
+            <TextBlock Text="以图搜图 / 视频" FontWeight="SemiBold" FontSize="12"/>
+            <Grid ColumnDefinitions="76,*" ColumnSpacing="6">
+              <TextBlock Grid.Column="0" Classes="label" Text="搜图引擎" VerticalAlignment="Center"/>
+              <ComboBox Grid.Column="1" SelectedIndex="{Binding ImageSearchEngineIndex}"
+                        HorizontalAlignment="Stretch" FontSize="11.5">
+                <ComboBoxItem Content="Google Lens"/>
+                <ComboBoxItem Content="Bing 视觉搜索"/>
+              </ComboBox>
+            </Grid>
+            <Grid ColumnDefinitions="76,*" ColumnSpacing="6">
+              <TextBlock Grid.Column="0" Classes="label" Text="视频打开" VerticalAlignment="Center"/>
+              <ComboBox Grid.Column="1" SelectedIndex="{Binding VideoOpenModeIndex}"
+                        HorizontalAlignment="Stretch" FontSize="11.5">
+                <ComboBoxItem Content="自动（≤80MB 内嵌，更大用系统播放器）"/>
+                <ComboBoxItem Content="优先内嵌（≤1GB，需 GPU 合成）"/>
+                <ComboBoxItem Content="始终系统播放器"/>
+              </ComboBox>
+            </Grid>
+            <Grid ColumnDefinitions="76,*" ColumnSpacing="6">
+              <TextBlock Grid.Column="0" Classes="label" Text="播放质量" VerticalAlignment="Center"/>
+              <ComboBox Grid.Column="1" SelectedIndex="{Binding VideoQualityIndex}"
+                        HorizontalAlignment="Stretch" FontSize="11.5">
+                <ComboBoxItem Content="原画（不缩放不降帧）"/>
+                <ComboBoxItem Content="高清（≤1920×1080@60）"/>
+                <ComboBoxItem Content="均衡（≤1280×720@30）"/>
+                <ComboBoxItem Content="流畅（≤960×540@24）"/>
+              </ComboBox>
+            </Grid>
+            <TextBlock Text="内嵌播放依赖 Avalonia 的 D3D11 共享纹理合成：GPU 不可用（软件渲染 / 远程桌面 / 驱动不支持 keyed-mutex）时会自动改用系统播放器，不会硬撑。&gt;1GB 一律外置。播放质量决定解码与合成分辨率，4K 录屏建议用高清或更低。"
+                       Classes="dim" FontSize="10.5" TextWrapping="Wrap" Opacity="0.85"/>
+          </StackPanel>
+        </Border>
+
         <Button Height="30" HorizontalAlignment="Stretch" Content="复位工具条位置"
                 Click="OnResetPositions" ToolTip.Tip="浮动位置恢复默认（工具箱左中 / 缩略图贴底）"/>
       </StackPanel>
