@@ -84,6 +84,41 @@ internal static unsafe class VideoRateController
         }
     }
 
+    /// <summary>
+    /// 引擎侧的媒体状态快照。
+    ///
+    /// 用来分辨「有声无画」的两种成因：
+    ///   · <c>HasVideo=false</c> / 尺寸为 0 —— 引擎根本没挂上视频流（源或输出格式问题）；
+    ///   · 尺寸正常但合成计数不涨 —— 帧出来了但没人消费（呈现链路问题）。
+    /// </summary>
+    public static string DescribeEngine(MediaPlayer player)
+    {
+        if (!TryGetEngine(player, out var engine)) return $"引擎不可达（{LastError}）";
+        try
+        {
+            engine->GetNativeVideoSize(out var w, out var h);
+
+            // 引擎错误码藏在 IMFMediaError 里，取完必须 Release（CsWin32 不走封送，得自己管引用）。
+            uint errCode = 0;
+            IMFMediaError* err = null;
+            engine->GetError(&err);
+            if (err != null)
+            {
+                errCode = err->GetErrorCode();
+                err->Release();
+            }
+
+            return $"engine=0x{(nint)engine:X} hasVideo={engine->HasVideo()} hasAudio={engine->HasAudio()} " +
+                   $"size={w}x{h} readyState={engine->GetReadyState()} networkState={engine->GetNetworkState()} " +
+                   $"paused={engine->IsPaused()} ended={engine->IsEnded()} seeking={engine->IsSeeking()} " +
+                   $"err=0x{errCode:X8}";
+        }
+        catch (Exception ex)
+        {
+            return "读取引擎状态失败：" + ex.Message;
+        }
+    }
+
     /// <summary>读回引擎当前速率；拿不到引擎返回 null。</summary>
     public static double? GetRate(MediaPlayer player)
     {

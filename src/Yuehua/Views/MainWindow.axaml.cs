@@ -126,10 +126,32 @@ public partial class MainWindow : Window
 
         // 视频播放：控件事件回写 VM + 视频模式期间用轻量定时器同步进度
         Services.VideoPathBridge.CleanStaleAliases();
+#if DEBUG
+        // 库内部按 State / IsPlaying 决定要不要继续给合成器送帧，
+        // 出问题时这两个的迁移顺序就是唯一线索（Debug 专用，Release 不编译）。
+        Player.PropertyChanged += (_, e) =>
+        {
+            if (e.Property.Name is "State" or "IsPlaying")
+                App.WriteDiag("video-state", $"{e.Property.Name} → state={Player.State} playing={Player.IsPlaying}");
+        };
+#endif
         _videoSyncTimer.Tick += (_, _) => SyncVideoState();
         _videoChromeTimer.Tick += (_, _) => TickVideoChromeHover();
         Player.Opened += (_, _) => Dispatcher.UIThread.Post(MarkVideoReady);
         Player.Playing += (_, _) => Dispatcher.UIThread.Post(() => { _vm.VideoIsPlaying = true; MarkVideoReady(); });
+
+        // 状态回落救援：打开流程收尾时会把 State 打回 Ready（覆盖掉我们抢先做的 Play）。
+        // 一旦落回 Ready，就补一次启动，把帧泵重新拉起来——否则画面不来、声音照走。
+        Player.PropertyChanged += (_, e) =>
+        {
+            if (e.Property.Name != "State" || Player.State != MediaState.Ready) return;
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (!_vm.VideoMode) return;
+                MarkVideoReady();                      // 若之前因 Loading 被挡回去，这里补上
+                if (_videoReady && _playbackWanted) _ = Player.PlayAsync();
+            });
+        };
         Player.Paused += (_, _) => Dispatcher.UIThread.Post(() => _vm.VideoIsPlaying = false);
         Player.Ended += (_, _) => Dispatcher.UIThread.Post(() =>
         {
@@ -623,6 +645,11 @@ public partial class MainWindow : Window
     private long _videoAttachTicks;
     /// <summary>正在拖进度条：此时不让定时器回写位置，否则滑块会被拽回去。</summary>
     private bool _videoScrubbing;
+    /// <summary>
+    /// 用户意图是「播放中」。State 回落救援靠它决定要不要补一次 Play——
+    /// 暂停/退出播放时置 false，避免用户明明按了暂停又被自动恢复。
+    /// </summary>
+    private bool _playbackWanted;
 
     private void OnViewModelPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
@@ -774,6 +801,7 @@ public partial class MainWindow : Window
     /// </summary>
     private async Task StopVideoEngineAsync()
     {
+        _playbackWanted = false;
         // 第一步：同步暂停引擎。StopAsync 是异步的，而调用方紧接着就会把 VideoSource 置空，
         // 中间那段窗口里画面已隐藏但音频仍在输出——这正是「退了还在响」的根因。
         // 直接调 COM 的 Pause 是同步的，时钟一停音频立刻断。
@@ -796,6 +824,12 @@ public partial class MainWindow : Window
     private void MarkVideoReady()
     {
         if (_videoReady) return;   // 幂等：Opened / Playing / Duration 兜底都会调到这里
+
+        // 必须等引擎真的打开完（State 离开 Loading）才算就绪。
+        // 库换源时不会清掉 Duration，于是 SyncVideoState 里那条「Duration > 0 就算就绪」的兜底
+        // 会在**第二次**打开时立刻命中（Duration 还是上一个视频的），我们就会在引擎仍处于
+        // Loading 时抢跑 Play。打开流程随后把状态打回 Ready，帧泵不再被唤起——画面没了、声音还在。
+        if (Player.State == MediaState.Loading) return;
 
         // 记录从挂源到真正就绪的耗时——这是判断「慢」还是「挂」的唯一硬证据。
         if (_videoAttachTicks != 0)
@@ -825,21 +859,93 @@ public partial class MainWindow : Window
 
         var rate = _vm.VideoSpeed;
         if (Math.Abs(rate - 1.0) > 0.001) ApplyVideoSpeed("首帧前");
-
         // 探一次引擎指针并落盘：AOT + 裁剪下反射若拿不到私有字段，这里能立刻看出来，
         // 不必等用户按了 C 才发现「不支持变速」。
         var probe = Services.VideoRateController.GetRate(Player);
         App.WriteDiag("video-rate", probe is { } current
-            ? $"引擎可达，当前 {current:0.0}×"
+            ? $"引擎可达，当前 {current:0.0}× | {Services.VideoRateController.DescribeEngine(Player)}"
             : $"引擎不可达：{Services.VideoRateController.LastError}");
 
         try
         {
+            _playbackWanted = true;
             await Player.PlayAsync();
             App.WriteDiag("video-play", $"已开始播放 playing={Player.IsPlaying} duration={Player.Duration.TotalSeconds:F2}s 速率={rate:0.0}×");
         }
         catch (Exception ex) { App.WriteDiag("video-play", "PlayAsync 失败：" + ex.Message); }
+
+        // 出帧统计：区分「解码在跑但合成器没消费」（画面不动、声音照走）与「根本没解码」。
+        // 两种故障用户看到的都是黑屏 + 声音，只有这组计数能分开。
+        _ = LogVideoStatsLaterAsync("就绪后 1.5s", 1500);
+
+#if DEBUG
+        MaybeStartVideoSelfTest();
+#endif
     }
+
+    /// <summary>延迟记录一次出帧统计（含渲染路径：GPU 合成 / CPU 抓帧兜底）。</summary>
+    private async Task LogVideoStatsLaterAsync(string when, int delayMs)
+    {
+        try
+        {
+            await Task.Delay(delayMs);
+            LogVideoStats(when);
+        }
+        catch { /* 诊断日志失败不影响播放 */ }
+    }
+
+    private void LogVideoStats(string when)
+    {
+        var engine = Services.VideoRateController.DescribeEngine(Player);
+        var st = Player.PlaybackStatistics;
+        if (st is null)
+        {
+            App.WriteDiag("video-stats", $"{when}: 无统计（后端不支持或已释放） | {engine}");
+            return;
+        }
+        App.WriteDiag("video-stats",
+            $"{when}: 路径={st.RenderingPath} 提交={st.SubmittedFrames} 合成={st.CompositedFrames} " +
+            $"忙等={st.PresentationBusyCount} 传输={st.LastTransferMilliseconds:F1}ms " +
+            $"兜底原因={st.FallbackReason ?? "-"} state={Player.State} playing={Player.IsPlaying} | {engine}");
+    }
+
+#if DEBUG
+    // ---------- 仅在 Debug 构建里存在的自测钩子 ----------
+    // 用途：复现「播放 → 退出 → 再拖入同一视频」这条路径。这条路径上的故障（黑屏有声）
+    // 需要人手动点两下才能触发，自动化验证时用环境变量 YUEHUA_VIDEO_SELFTEST=1 走一遍。
+    // Release 构建不编译这段代码。
+    private bool _selfTestRunning;
+
+    private void MaybeStartVideoSelfTest()
+    {
+        if (_selfTestRunning) return;
+        if (Environment.GetEnvironmentVariable("YUEHUA_VIDEO_SELFTEST") != "1") return;
+
+        _selfTestRunning = true;
+        _ = RunVideoSelfTestAsync();
+    }
+
+    private async Task RunVideoSelfTestAsync()
+    {
+        var path = _vm.VideoPendingPath;
+        if (string.IsNullOrEmpty(path)) { App.WriteDiag("selftest", "拿不到视频路径，跳过"); return; }
+
+        App.WriteDiag("selftest", "① 首轮播放已开始，等 3s");
+        await Task.Delay(3000);
+        LogVideoStats("自测·首轮");
+
+        App.WriteDiag("selftest", "② 退出视频");
+        _vm.ExitVideoCommand.Execute(null);
+        await Task.Delay(2000);
+        App.WriteDiag("selftest", $"③ 退出后 VideoMode={_vm.VideoMode} FileName=\"{_vm.FileName}\" state={Player.State}");
+
+        App.WriteDiag("selftest", "④ 重新打开同一视频（走拖放同款入口）");
+        await OpenVideoSmartAsync(path);
+        await Task.Delay(4000);
+        LogVideoStats("自测·第二轮");
+        App.WriteDiag("selftest", "⑤ 结束");
+    }
+#endif
 
     private void CancelVideoWatchdog()
     {
@@ -1035,6 +1141,7 @@ public partial class MainWindow : Window
         {
             if (Player.IsPlaying)
             {
+                _playbackWanted = false;
                 await Player.PauseAsync();
                 return;
             }
@@ -1042,6 +1149,7 @@ public partial class MainWindow : Window
             // 恢复播放前把速率重新钉一遍：Play() 会重新套用 defaultPlaybackRate，
             // 而调速只动了 current，不重设就会悄悄退回 1.0×。
             ApplyVideoSpeed(reason: "恢复播放");
+            _playbackWanted = true;
             await Player.PlayAsync();
         }
         catch (Exception ex) { _vm.ReportVideoError(ex.Message); }

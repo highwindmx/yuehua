@@ -1459,9 +1459,20 @@ public partial class MainViewModel : ObservableObject
         VideoSource = null;
         ReleaseVideoAlias();
         VideoName = "";
-        StatusText = CurrentDisplay == null
+
+        // 标题栏绑定的是 FileName：视频期间被改成了视频文件名，退出后必须换回当前图片，
+        // 否则顶栏会一直挂着那个视频名字（图片已经被换掉时更明显）。
+        FileName = _current is null ? "" : Path.GetFileName(_current.Path);
+        StatusText = _current is null
             ? "阅画 Yuehua — 拖入图片或点击「打开」"
-            : FileName;
+            : _current.FrameCount > 1
+                ? $"{_current.OriginalWidth} × {_current.OriginalHeight}  ·  {_current.Format}（共 {_current.FrameCount} 帧，当前显示最大帧）"
+                : $"{_current.OriginalWidth} × {_current.OriginalHeight}  ·  {_current.Format}";
+
+        // 速率是「这次播放」的状态，不要带到下一个视频里；引擎那边的默认速率也归位，
+        // 否则下一次 Play 会沿用上一段视频设定的 defaultPlaybackRate。
+        VideoSpeed = 1.0;
+        VideoSpeedToastVisible = false;
     }
 
     // ---------- 文件归档：剪切当前图到固定目录 ----------
