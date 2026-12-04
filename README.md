@@ -59,9 +59,10 @@ dotnet publish src/Yuehua.M0Check -c Release -r win-x64 --self-contained
 | --- | --- | --- |
 | 编译校验 | push main / PR / 手动 | 仅编译，快速拦住编译级回归 |
 | AOT 发布 | 推 `v*` 标签 / 手动 | `Yuehua-<版本>-win-x64.zip`（可选 `win-arm64`） |
-| 发布 Release | 推 `v*` 标签 | 把上面的 zip 挂到 GitHub Release |
+| 发布 Release | 推 `v*` 标签，或手动触发时勾选 `publish_release` | 把上面的 zip 挂到 GitHub Release |
 
-- 版本号来源：打标签时取标签（`v0.0.4` → `0.0.4`），否则取 csproj 的 `<Version>`。**流水线不自动升版本号**，源码里的版本仍需手工改。
+- 版本号来源优先级：标签（`v0.0.4` → `0.0.4`）> 手动输入的 `version` > csproj 的 `<Version>`。**流水线不自动升版本号**，源码里的版本仍需手工改。
+- 手动发 Release：Actions 页面选「构建」→ Run workflow → 勾选 `publish_release`，可顺手填 `version`（如 `0.0.4`）；标签不存在时 `softprops/action-gh-release` 会在当前提交上补建 `v<版本>` 标签。不勾选则只出 artifact，不碰 Release。
 - 产物是**整个 publish 目录打成的 zip**，不是单个 exe——理由见上方「分享给别人」。
 - `win-arm64` 是 x64 主机上的交叉链接，依赖 runner 自带的 arm64 VC 库，偶发缺件时不阻塞发布（标记为可失败）。
 

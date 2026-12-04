@@ -8,6 +8,15 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      publish_release:
+        description: "是否创建/更新 GitHub Release（否则只出 artifact）"
+        type: boolean
+        default: false
+      version:
+        description: "版本号，如 0.0.4（留空则取 csproj 的 <Version>）"
+        type: string
+        required: false
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -75,7 +84,7 @@ jobs:
           key: nuget-${{ runner.os }}-${{ hashFiles('**/*.csproj', '**/NativeMethods.txt', '**/NativeMethods.json') }}
           restore-keys: nuget-${{ runner.os }}-
 
-      # 版本号来源：打标签取标签（v0.0.4 → 0.0.4），否则取 csproj 里的 <Version>。
+      # 版本号来源优先级：标签（v0.0.4 → 0.0.4）> 手动输入的 version > csproj 的 <Version>。
       # 注意这里只影响构建产物的元数据，源码里的版本号仍需人工改——不自动升版。
       - name: 取版本号
         id: ver
@@ -83,6 +92,8 @@ jobs:
         run: |
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             v="${GITHUB_REF_NAME#v}"
+          elif [[ -n "${{ github.event.inputs.version }}" ]]; then
+            v="${{ github.event.inputs.version }}"
           else
             v=$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' src/Yuehua/Yuehua.csproj | head -1)
           fi
@@ -116,15 +127,40 @@ jobs:
           retention-days: 30
 
   # ---------------------------------------------------------------- 发 Release
-  # 只在推 v* 标签时把 zip 挂到 GitHub Release。
+  # 两条路径都会挂 zip：
+  #   1) 推 v* 标签 —— 标签名即版本名；
+  #   2) 手动 dispatch 且勾了 publish_release —— 用输入/ csproj 的版本号补建标签。
+  # github.event.inputs.* 恒为字符串，布尔输入必须比对 'true'。
   release:
     name: 发布 Release
     needs: publish
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: >-
+      startsWith(github.ref, 'refs/tags/v') ||
+      (github.event_name == 'workflow_dispatch' && github.event.inputs.publish_release == 'true')
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+
+      # action-gh-release 在非标签事件下必须显式给 tag_name；标签不存在时它会按
+      # 当前 ref 自动补建（这里是 main 的最新提交）。
+      - name: 计算标签名
+        id: tag
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            name="$GITHUB_REF_NAME"
+          else
+            v="${{ github.event.inputs.version }}"
+            if [ -z "$v" ]; then
+              v=$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' src/Yuehua/Yuehua.csproj | head -1)
+            fi
+            name="v${v:-0.0.0}"
+          fi
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+          echo "Release 标签：$name"
+
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
@@ -133,6 +169,8 @@ jobs:
       - name: 挂载产物
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ steps.tag.outputs.name }}
+          name: ${{ steps.tag.outputs.name }}
           files: artifacts/*.zip
           fail_on_unmatched_files: false
           generate_release_notes: true
