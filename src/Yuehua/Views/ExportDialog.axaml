@@ -10,10 +10,10 @@
         FontSize="12.5"
         Background="{DynamicResource YhChrome}"
         ExtendClientAreaToDecorationsHint="True"
-        ExtendClientAreaTitleBarHeightHint="38"
+        ExtendClientAreaTitleBarHeightHint="34"
         WindowDecorations="BorderOnly">
 
-  <Grid RowDefinitions="38,*,Auto">
+  <Grid RowDefinitions="34,*,Auto">
 
     <!-- ============ 标题栏 ============ -->
     <Border Grid.Row="0" Background="{DynamicResource YhChrome}"
@@ -24,7 +24,7 @@
               Data="{StaticResource ic_export}" VerticalAlignment="Center"/>
         <TextBlock Grid.Column="1" Text="另存为" FontWeight="SemiBold" FontSize="12.5"
                    VerticalAlignment="Center" Margin="9,0,0,0"/>
-        <Button Grid.Column="2" Classes="win" Width="44" Height="38" Click="OnCancelClick"
+        <Button Grid.Column="2" Classes="win" Click="OnCancelClick"
                 ToolTip.Tip="取消">
           <Path Classes="icon" Data="{StaticResource ic_close}" Width="12" Height="12"/>
         </Button>
@@ -94,7 +94,7 @@
               </Grid>
             </Grid>
             <TextBlock Text="有损格式（JPEG / WebP）二分搜索质量；无损格式（PNG / BMP / TIFF）二分缩放尺寸。"
-                       Classes="dim" FontSize="10.5" TextWrapping="Wrap" Opacity="0.85"/>
+                       Classes="dim" FontSize="11.5" TextWrapping="Wrap" Opacity="0.85"/>
           </StackPanel>
         </Border>
 
@@ -112,7 +112,7 @@
                     SelectedItem="{Binding ExportIcoMaxSize}" HorizontalAlignment="Stretch" FontSize="11.5"
                     ToolTip.Tip="ICO 是「一包多尺寸」的容器：这里选最大边长，会生成所有不超过它的标准尺寸帧"/>
         </Grid>
-        <TextBlock Text="{Binding IcoFramesHint}" Classes="dim" FontSize="10.5" TextWrapping="Wrap"
+        <TextBlock Text="{Binding IcoFramesHint}" Classes="dim" FontSize="11.5" TextWrapping="Wrap"
                    Opacity="0.85" Margin="72,0,0,0" IsVisible="{Binding IsIcoFormat}"/>
         <Grid ColumnDefinitions="66,*" ColumnSpacing="6" IsVisible="{Binding IsIcoFormat}">
           <TextBlock Grid.Column="0" Classes="label" Text="背景"/>
@@ -150,13 +150,14 @@
             Padding="14,10">
       <StackPanel Spacing="8">
         <TextBlock Text="导出会保留当前旋转 / 翻转；缩放仍以原始像素为准（不会放大模糊）。"
-                   Classes="dim" FontSize="10.5" TextWrapping="Wrap" Opacity="0.8"/>
+                   Classes="dim" FontSize="11.5" TextWrapping="Wrap" Opacity="0.8"/>
         <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
           <TextBlock Grid.Column="0" Text="{Binding ExportSummaryText}" Classes="dim"
                      VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
-          <Button Grid.Column="1" Classes="tb-auto" Content="取消" MinWidth="74" Click="OnCancelClick"/>
+          <Button Grid.Column="1" Classes="tb-auto" Content="取消" MinWidth="74" Click="OnCancelClick"
+                  IsCancel="True"/>
           <Button Grid.Column="2" Classes="accent" Height="30" MinWidth="112" Click="OnSaveClick"
-                  ToolTip.Tip="选择保存位置并写出文件">
+                  IsDefault="True" ToolTip.Tip="选择保存位置并写出文件">
             <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
               <Path Classes="icon" Data="{StaticResource ic_export}" Width="14" Height="14"/>
               <TextBlock Text="另存为…" FontSize="11.5" VerticalAlignment="Center"/>

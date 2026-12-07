@@ -9,12 +9,12 @@
         FontSize="12.5"
         Background="{DynamicResource YhChrome}"
         ExtendClientAreaToDecorationsHint="True"
-        ExtendClientAreaTitleBarHeightHint="38"
+        ExtendClientAreaTitleBarHeightHint="34"
         WindowDecorations="BorderOnly">
 
-  <Grid RowDefinitions="38,*,Auto">
+  <Grid RowDefinitions="34,*,Auto">
 
-    <!-- 标题栏 -->
+    <!-- ============ 标题栏 ============ -->
     <Border Grid.Row="0" Background="{DynamicResource YhChrome}"
             BorderThickness="0,0,0,1" BorderBrush="{DynamicResource YhBorder}"
             PointerPressed="OnTitleBarPointerPressed">
@@ -23,133 +23,277 @@
               Data="{StaticResource ic_settings}" VerticalAlignment="Center"/>
         <TextBlock Grid.Column="1" Text="设置" FontWeight="SemiBold" FontSize="12.5"
                    VerticalAlignment="Center" Margin="9,0,0,0"/>
-        <Button Grid.Column="2" Classes="win" Width="44" Height="38" Click="OnCloseClick"
+        <Button Grid.Column="2" Classes="win" Click="OnCloseClick"
                 ToolTip.Tip="关闭">
           <Path Classes="icon" Data="{StaticResource ic_close}" Width="12" Height="12"/>
         </Button>
       </Grid>
     </Border>
 
-    <ScrollViewer Grid.Row="1" Padding="14,12" MaxHeight="480">
-      <StackPanel Spacing="10">
+    <!-- ============ 五页：常规 / 图片 / 视频 / 快捷键 / 关于 ============ -->
+    <TabControl Grid.Row="1" Margin="0,4,0,0" Padding="0">
+      <TabControl.Styles>
+        <!-- 五个页签挤在 386px 宽的窗口里，收紧内边距；与主窗口侧栏紧凑 Tab 保持区分 -->
+        <Style Selector="TabItem">
+          <Setter Property="FontSize" Value="12.5"/>
+          <Setter Property="Padding" Value="11,8"/>
+          <Setter Property="MinHeight" Value="0"/>
+        </Style>
+      </TabControl.Styles>
 
-        <!-- 工具条样式 -->
-        <Border Classes="card">
-          <StackPanel Spacing="7">
-            <TextBlock Text="工具条样式" FontWeight="SemiBold" FontSize="12"/>
-            <CheckBox Content="标注工具箱浮动" IsChecked="{Binding ToolboxFloating}" FontSize="11.5"/>
-            <CheckBox Content="缩略图条浮动" IsChecked="{Binding ThumbsFloating}" FontSize="11.5"/>
-            <TextBlock Text="浮动：圆角 + 阴影浮在画面之上，可用条上的手柄拖动位置；取消勾选则贴回边缘固定。"
-                       Classes="dim" FontSize="10.5" TextWrapping="Wrap" Opacity="0.85"/>
+      <!-- ===== 常规：外观 / 工具条 ===== -->
+      <TabItem Header="常规">
+        <ScrollViewer Padding="14,12" HorizontalScrollBarVisibility="Disabled">
+          <StackPanel Spacing="10" Margin="0,0,6,0">
+
+            <Border Classes="card">
+              <StackPanel Spacing="7">
+                <TextBlock Text="外观" FontWeight="SemiBold" FontSize="12.5"/>
+                <Grid ColumnDefinitions="76,*" ColumnSpacing="6">
+                  <TextBlock Grid.Column="0" Classes="label" Text="主题" VerticalAlignment="Center"/>
+                  <ComboBox Grid.Column="1" SelectedIndex="{Binding ThemeModeIndex}"
+                            HorizontalAlignment="Stretch" FontSize="11.5">
+                    <ComboBoxItem Content="跟随系统"/>
+                    <ComboBoxItem Content="浅色"/>
+                    <ComboBoxItem Content="深色"/>
+                  </ComboBox>
+                </Grid>
+                <CheckBox Content="减少动画（浮层淡入淡出即时完成）" IsChecked="{Binding ReduceMotion}" FontSize="11.5"
+                          ToolTip.Tip="开启后工具条浮层的淡入淡出瞬间完成，适合对动画敏感的场景"/>
+                <TextBlock Text="默认深色，也可用 Ctrl+D 随时切换；减少动画只影响浮层淡入淡出，不影响看图与播放。"
+                           Classes="dim" FontSize="11.5" TextWrapping="Wrap" Opacity="0.85"/>
+              </StackPanel>
+            </Border>
+
+            <Border Classes="card">
+              <StackPanel Spacing="7">
+                <TextBlock Text="工具条" FontWeight="SemiBold" FontSize="12.5"/>
+                <CheckBox Content="标注工具箱浮动" IsChecked="{Binding ToolboxFloating}" FontSize="11.5"/>
+                <CheckBox Content="缩略图条浮动" IsChecked="{Binding ThumbsFloating}" FontSize="11.5"/>
+                <Grid ColumnDefinitions="76,*" ColumnSpacing="6">
+                  <TextBlock Grid.Column="0" Classes="label" Text="方式" VerticalAlignment="Center"/>
+                  <ComboBox Grid.Column="1" SelectedIndex="{Binding RevealModeIndex}"
+                            HorizontalAlignment="Stretch" FontSize="11.5">
+                    <ComboBoxItem Content="常驻悬浮"/>
+                    <ComboBoxItem Content="空闲自动淡出"/>
+                  </ComboBox>
+                </Grid>
+                <Grid ColumnDefinitions="62,*" ColumnSpacing="6">
+                  <TextBlock Grid.Column="0" Classes="label" Text="延时" VerticalAlignment="Center"/>
+                  <Grid Grid.Column="1" ColumnDefinitions="*,40" ColumnSpacing="6">
+                    <Slider Minimum="0.5" Maximum="10" Value="{Binding FadeDelaySeconds}"
+                            IsEnabled="{Binding IsIdleFade}" VerticalAlignment="Center"/>
+                    <TextBlock Grid.Column="1" Text="{Binding FadeDelaySeconds, StringFormat={}{0:0.0}s}"
+                               Classes="dim" VerticalAlignment="Center"/>
+                  </Grid>
+                </Grid>
+                <TextBlock Text="浮动：圆角 + 阴影浮在画面之上，可用条上的手柄拖动位置；取消勾选则贴回边缘固定。空闲自动淡出只在标注工具箱与缩略图条上生效（顶栏已并入标题栏，不参与隐藏）。"
+                           Classes="dim" FontSize="11.5" TextWrapping="Wrap" Opacity="0.85"/>
+                <Button Height="30" HorizontalAlignment="Stretch" Content="复位工具条位置"
+                        Click="OnResetPositions" ToolTip.Tip="浮动位置恢复默认（工具箱左中 / 缩略图贴底）"/>
+              </StackPanel>
+            </Border>
+
           </StackPanel>
-        </Border>
+        </ScrollViewer>
+      </TabItem>
 
-        <!-- 显示行为 -->
-        <Border Classes="card">
-          <StackPanel Spacing="7">
-            <TextBlock Text="显示行为" FontWeight="SemiBold" FontSize="12"/>
-            <Grid ColumnDefinitions="62,*" ColumnSpacing="6">
-              <TextBlock Grid.Column="0" Classes="label" Text="方式"/>
-              <ComboBox Grid.Column="1" SelectedIndex="{Binding RevealModeIndex}"
-                        HorizontalAlignment="Stretch" FontSize="11.5">
-                <ComboBoxItem Content="常驻悬浮"/>
-                <ComboBoxItem Content="空闲自动淡出"/>
-              </ComboBox>
-            </Grid>
-            <Grid ColumnDefinitions="62,*" ColumnSpacing="6">
-              <TextBlock Grid.Column="0" Classes="label" Text="延时"/>
-              <Grid Grid.Column="1" ColumnDefinitions="*,40" ColumnSpacing="6">
-                <Slider Minimum="0.5" Maximum="10" Value="{Binding FadeDelaySeconds}"
-                        IsEnabled="{Binding IsIdleFade}" VerticalAlignment="Center"/>
-                <TextBlock Grid.Column="1" Text="{Binding FadeDelaySeconds, StringFormat={}{0:0.0}s}"
-                           Classes="dim" VerticalAlignment="Center"/>
-              </Grid>
-            </Grid>
-            <TextBlock Text="空闲自动淡出（默认）：鼠标静止到延时后浮动卡片淡出，一动即恢复，画面尽可能让给图片；常驻：浮动卡片始终显示。两种方式只作用于仍可浮动的标注工具箱与缩略图条（顶栏已固定并入标题栏，不参与隐藏）。"
-                       Classes="dim" FontSize="10.5" TextWrapping="Wrap" Opacity="0.85"/>
+      <!-- ===== 图片：归档 / 搜图 / OCR ===== -->
+      <TabItem Header="图片">
+        <ScrollViewer Padding="14,12" HorizontalScrollBarVisibility="Disabled">
+          <StackPanel Spacing="10" Margin="0,0,6,0">
+
+            <Border Classes="card">
+              <StackPanel Spacing="7">
+                <TextBlock Text="归档目录" FontWeight="SemiBold" FontSize="12.5"/>
+                <TextBlock Text="右键画布的「移动至目录」会把当前图片移动到这里；目标重名时自动加序号，不覆盖。"
+                           Classes="dim" FontSize="11.5" TextWrapping="Wrap" Opacity="0.85"/>
+                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
+                  <TextBlock Grid.Column="0" Text="{Binding ArchiveFolder}" Classes="dim" FontSize="11.5"
+                             VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                             ToolTip.Tip="{Binding ArchiveFolder}"/>
+                  <Button Grid.Column="1" Classes="mini" Width="56" Height="26" Content="选择…"
+                          Click="OnPickArchiveFolder" ToolTip.Tip="选择归档目录"/>
+                </Grid>
+              </StackPanel>
+            </Border>
+
+            <Border Classes="card">
+              <StackPanel Spacing="7">
+                <TextBlock Text="以图搜图" FontWeight="SemiBold" FontSize="12.5"/>
+                <Grid ColumnDefinitions="76,*" ColumnSpacing="6">
+                  <TextBlock Grid.Column="0" Classes="label" Text="引擎" VerticalAlignment="Center"/>
+                  <ComboBox Grid.Column="1" SelectedIndex="{Binding ImageSearchEngineIndex}"
+                            HorizontalAlignment="Stretch" FontSize="11.5">
+                    <ComboBoxItem Content="Google Lens"/>
+                    <ComboBoxItem Content="Bing 视觉搜索"/>
+                  </ComboBox>
+                </Grid>
+              </StackPanel>
+            </Border>
+
+            <Border Classes="card">
+              <StackPanel Spacing="7">
+                <TextBlock Text="文字识别" FontWeight="SemiBold" FontSize="12.5"/>
+                <TextBlock Text="文字识别通过独立插件完成，主程序不内置模型。插件约定：接收图片路径为唯一参数，把识别文本写到标准输出（stdout）。"
+                           Classes="dim" FontSize="11.5" TextWrapping="Wrap" Opacity="0.85"/>
+                <Grid ColumnDefinitions="76,*" ColumnSpacing="6">
+                  <TextBlock Grid.Column="0" Classes="label" Text="OCR 插件" VerticalAlignment="Center"/>
+                  <Grid Grid.Column="1" ColumnDefinitions="*,56" ColumnSpacing="6">
+                    <TextBlock Grid.Column="0" Text="{Binding OcrPluginPath}" Classes="dim" FontSize="11.5"
+                               VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                               ToolTip.Tip="{Binding OcrPluginPath}"/>
+                    <Button Grid.Column="1" Classes="mini" Height="26" Content="选择…"
+                            Click="OnPickOcrPlugin" ToolTip.Tip="选择 OCR 插件可执行程序"/>
+                  </Grid>
+                </Grid>
+              </StackPanel>
+            </Border>
+
           </StackPanel>
-        </Border>
+        </ScrollViewer>
+      </TabItem>
 
-        <!-- 文件归档 -->
-        <Border Classes="card">
-          <StackPanel Spacing="7">
-            <TextBlock Text="文件归档" FontWeight="SemiBold" FontSize="12"/>
-            <TextBlock Text="右键画布的「移动至目录」会把当前图片移动到这里；目标重名时自动加序号，不覆盖。"
-                       Classes="dim" FontSize="10.5" TextWrapping="Wrap" Opacity="0.85"/>
-            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
-              <TextBlock Grid.Column="0" Text="{Binding ArchiveFolder}" Classes="dim" FontSize="10.5"
-                         VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
-                         ToolTip.Tip="{Binding ArchiveFolder}"/>
-              <Button Grid.Column="1" Classes="mini" Width="56" Height="26" Content="选择…"
-                      Click="OnPickArchiveFolder" ToolTip.Tip="选择归档目录"/>
-            </Grid>
+      <!-- ===== 视频：打开方式 / 播放质量 ===== -->
+      <TabItem Header="视频">
+        <ScrollViewer Padding="14,12" HorizontalScrollBarVisibility="Disabled">
+          <StackPanel Spacing="10" Margin="0,0,6,0">
+
+            <Border Classes="card">
+              <StackPanel Spacing="7">
+                <TextBlock Text="播放" FontWeight="SemiBold" FontSize="12.5"/>
+                <Grid ColumnDefinitions="76,*" ColumnSpacing="6">
+                  <TextBlock Grid.Column="0" Classes="label" Text="打开方式" VerticalAlignment="Center"/>
+                  <ComboBox Grid.Column="1" SelectedIndex="{Binding VideoOpenModeIndex}"
+                            HorizontalAlignment="Stretch" FontSize="11.5">
+                    <ComboBoxItem Content="自动（≤80MB 内嵌，更大用系统播放器）"/>
+                    <ComboBoxItem Content="优先内嵌（≤1GB，需 GPU 合成）"/>
+                    <ComboBoxItem Content="始终系统播放器"/>
+                  </ComboBox>
+                </Grid>
+                <Grid ColumnDefinitions="76,*" ColumnSpacing="6">
+                  <TextBlock Grid.Column="0" Classes="label" Text="播放质量" VerticalAlignment="Center"/>
+                  <ComboBox Grid.Column="1" SelectedIndex="{Binding VideoQualityIndex}"
+                            HorizontalAlignment="Stretch" FontSize="11.5">
+                    <ComboBoxItem Content="原画（不缩放不降帧）"/>
+                    <ComboBoxItem Content="高清（≤1920×1080@60）"/>
+                    <ComboBoxItem Content="均衡（≤1280×720@30）"/>
+                    <ComboBoxItem Content="流畅（≤960×540@24）"/>
+                  </ComboBox>
+                </Grid>
+                <TextBlock Text="内嵌播放依赖 D3D11 共享纹理合成：GPU 不可用（软件渲染 / 远程桌面 / 驱动不支持 keyed-mutex）时会自动改用系统播放器，不会硬撑。>1GB 一律外置。播放质量决定解码与合成分辨率，4K 录屏建议用高清或更低。"
+                           Classes="dim" FontSize="11.5" TextWrapping="Wrap" Opacity="0.85"/>
+              </StackPanel>
+            </Border>
+
           </StackPanel>
-        </Border>
+        </ScrollViewer>
+      </TabItem>
 
-        <!-- OCR 插件 -->
-        <Border Classes="card">
-          <StackPanel Spacing="7">
-            <TextBlock Text="OCR 插件" FontWeight="SemiBold" FontSize="12"/>
-            <TextBlock Text="文字识别通过独立插件完成，主程序不内置模型。插件约定：接收图片路径为唯一参数，把识别文本写到标准输出（stdout）。"
-                       Classes="dim" FontSize="10.5" TextWrapping="Wrap" Opacity="0.85"/>
-            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
-              <TextBlock Grid.Column="0" Text="{Binding OcrPluginPath}" Classes="dim" FontSize="10.5"
-                         VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
-                         ToolTip.Tip="{Binding OcrPluginPath}"/>
-              <Button Grid.Column="1" Classes="mini" Width="56" Height="26" Content="选择…"
-                      Click="OnPickOcrPlugin" ToolTip.Tip="选择 OCR 插件可执行程序"/>
-            </Grid>
+      <!-- ===== 快捷键 ===== -->
+      <TabItem Header="快捷键">
+        <ScrollViewer Padding="14,12" HorizontalScrollBarVisibility="Disabled">
+          <StackPanel Spacing="10" Margin="0,0,6,0">
+            <Border Classes="card">
+              <StackPanel Spacing="6">
+                <TextBlock Text="快捷键" FontWeight="SemiBold" FontSize="12.5"/>
+                <Grid ColumnDefinitions="118,*" RowSpacing="3"
+                      RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto">
+                  <TextBlock Grid.Row="0" Grid.Column="0" Classes="label" Text="Ctrl+O"/>
+                  <TextBlock Grid.Row="0" Grid.Column="1" FontSize="11.5" Text="打开图片"/>
+                  <TextBlock Grid.Row="1" Grid.Column="0" Classes="label" Text="Ctrl+Shift+O"/>
+                  <TextBlock Grid.Row="1" Grid.Column="1" FontSize="11.5" Text="打开文件夹"/>
+                  <TextBlock Grid.Row="2" Grid.Column="0" Classes="label" Text="Ctrl+S"/>
+                  <TextBlock Grid.Row="2" Grid.Column="1" FontSize="11.5" Text="另存为"/>
+                  <TextBlock Grid.Row="3" Grid.Column="0" Classes="label" Text="Ctrl+, "/>
+                  <TextBlock Grid.Row="3" Grid.Column="1" FontSize="11.5" Text="设置"/>
+                  <TextBlock Grid.Row="4" Grid.Column="0" Classes="label" Text="← / →"/>
+                  <TextBlock Grid.Row="4" Grid.Column="1" FontSize="11.5" Text="上一张 / 下一张（视频：快退 / 快进 10 秒）"/>
+                  <TextBlock Grid.Row="5" Grid.Column="0" Classes="label" Text="+ / −"/>
+                  <TextBlock Grid.Row="5" Grid.Column="1" FontSize="11.5" Text="放大 / 缩小"/>
+                  <TextBlock Grid.Row="6" Grid.Column="0" Classes="label" Text="Ctrl+R"/>
+                  <TextBlock Grid.Row="6" Grid.Column="1" FontSize="11.5" Text="适应画布 ↔ 1:1"/>
+                  <TextBlock Grid.Row="7" Grid.Column="0" Classes="label" Text="Ctrl+E"/>
+                  <TextBlock Grid.Row="7" Grid.Column="1" FontSize="11.5" Text="标注模式"/>
+                  <TextBlock Grid.Row="8" Grid.Column="0" Classes="label" Text="Ctrl+Z / Ctrl+Y"/>
+                  <TextBlock Grid.Row="8" Grid.Column="1" FontSize="11.5" Text="撤销 / 重做"/>
+                  <TextBlock Grid.Row="9" Grid.Column="0" Classes="label" Text="Ctrl+D / F11"/>
+                  <TextBlock Grid.Row="9" Grid.Column="1" FontSize="11.5" Text="切换主题 / 专注模式"/>
+                  <TextBlock Grid.Row="10" Grid.Column="0" Classes="label" Text="视频 空格 / C / X"/>
+                  <TextBlock Grid.Row="10" Grid.Column="1" FontSize="11.5" Text="播放暂停 / 加速 / 减速"/>
+                  <TextBlock Grid.Row="11" Grid.Column="0" Classes="label" Text="视频 F / M / Esc"/>
+                  <TextBlock Grid.Row="11" Grid.Column="1" FontSize="11.5" Text="全屏 / 静音 / 退出播放（全屏时先退出全屏）"/>
+                </Grid>
+              </StackPanel>
+            </Border>
           </StackPanel>
-        </Border>
+        </ScrollViewer>
+      </TabItem>
 
-        <!-- 以图搜图 / 视频 -->
-        <Border Classes="card">
-          <StackPanel Spacing="7">
-            <TextBlock Text="以图搜图 / 视频" FontWeight="SemiBold" FontSize="12"/>
-            <Grid ColumnDefinitions="76,*" ColumnSpacing="6">
-              <TextBlock Grid.Column="0" Classes="label" Text="搜图引擎" VerticalAlignment="Center"/>
-              <ComboBox Grid.Column="1" SelectedIndex="{Binding ImageSearchEngineIndex}"
-                        HorizontalAlignment="Stretch" FontSize="11.5">
-                <ComboBoxItem Content="Google Lens"/>
-                <ComboBoxItem Content="Bing 视觉搜索"/>
-              </ComboBox>
-            </Grid>
-            <Grid ColumnDefinitions="76,*" ColumnSpacing="6">
-              <TextBlock Grid.Column="0" Classes="label" Text="视频打开" VerticalAlignment="Center"/>
-              <ComboBox Grid.Column="1" SelectedIndex="{Binding VideoOpenModeIndex}"
-                        HorizontalAlignment="Stretch" FontSize="11.5">
-                <ComboBoxItem Content="自动（≤80MB 内嵌，更大用系统播放器）"/>
-                <ComboBoxItem Content="优先内嵌（≤1GB，需 GPU 合成）"/>
-                <ComboBoxItem Content="始终系统播放器"/>
-              </ComboBox>
-            </Grid>
-            <Grid ColumnDefinitions="76,*" ColumnSpacing="6">
-              <TextBlock Grid.Column="0" Classes="label" Text="播放质量" VerticalAlignment="Center"/>
-              <ComboBox Grid.Column="1" SelectedIndex="{Binding VideoQualityIndex}"
-                        HorizontalAlignment="Stretch" FontSize="11.5">
-                <ComboBoxItem Content="原画（不缩放不降帧）"/>
-                <ComboBoxItem Content="高清（≤1920×1080@60）"/>
-                <ComboBoxItem Content="均衡（≤1280×720@30）"/>
-                <ComboBoxItem Content="流畅（≤960×540@24）"/>
-              </ComboBox>
-            </Grid>
-            <TextBlock Text="内嵌播放依赖 Avalonia 的 D3D11 共享纹理合成：GPU 不可用（软件渲染 / 远程桌面 / 驱动不支持 keyed-mutex）时会自动改用系统播放器，不会硬撑。&gt;1GB 一律外置。播放质量决定解码与合成分辨率，4K 录屏建议用高清或更低。"
-                       Classes="dim" FontSize="10.5" TextWrapping="Wrap" Opacity="0.85"/>
+      <!-- ===== 关于 ===== -->
+      <TabItem Header="关于">
+        <ScrollViewer Padding="14,12" HorizontalScrollBarVisibility="Disabled">
+          <StackPanel Spacing="10" Margin="0,0,6,0">
+
+            <Border Classes="card">
+              <StackPanel Spacing="6" HorizontalAlignment="Center" Margin="0,6">
+                <Path Classes="icon" Width="44" Height="44" StrokeThickness="1.2"
+                      Data="{StaticResource ic_info}" HorizontalAlignment="Center"/>
+                <TextBlock Text="阅画  Yuehua" FontSize="18" FontWeight="SemiBold" HorizontalAlignment="Center"/>
+                <TextBlock Text="{Binding AppVersion}" Classes="dim" FontSize="12.5" HorizontalAlignment="Center"/>
+                <TextBlock Text="快速看图 · 标注 · 视频播放" Classes="dim" FontSize="11.5"
+                           HorizontalAlignment="Center" Opacity="0.85"/>
+              </StackPanel>
+            </Border>
+
+            <Border Classes="card">
+              <StackPanel Spacing="6">
+                <TextBlock Text="简介" FontWeight="SemiBold" FontSize="12.5"/>
+                <TextBlock Text="一款本地图片查看与视频播放工具：多格式打开、文件夹导航、缩略图条、标注与对比，另存为多种尺寸与格式（含 ICO）；视频支持播放暂停、进度定位、变速、音量与全屏。"
+                           Classes="dim" FontSize="11.5" TextWrapping="Wrap" Opacity="0.9"/>
+              </StackPanel>
+            </Border>
+
+            <Border Classes="card">
+              <StackPanel Spacing="6">
+                <TextBlock Text="技术栈" FontWeight="SemiBold" FontSize="12.5"/>
+                <Grid ColumnDefinitions="76,*" RowSpacing="4"
+                      RowDefinitions="Auto,Auto,Auto,Auto">
+                  <TextBlock Grid.Row="0" Grid.Column="0" Classes="label" Text="界面"/>
+                  <TextBlock Grid.Row="0" Grid.Column="1" Text="Avalonia 12 · Fluent 主题" FontSize="11.5"/>
+                  <TextBlock Grid.Row="1" Grid.Column="0" Classes="label" Text="运行时"/>
+                  <TextBlock Grid.Row="1" Grid.Column="1" Text=".NET 10 · NativeAOT" FontSize="11.5"/>
+                  <TextBlock Grid.Row="2" Grid.Column="0" Classes="label" Text="图像"/>
+                  <TextBlock Grid.Row="2" Grid.Column="1" Text="Magick.NET" FontSize="11.5"/>
+                  <TextBlock Grid.Row="3" Grid.Column="0" Classes="label" Text="视频"/>
+                  <TextBlock Grid.Row="3" Grid.Column="1" Text="NativeMedia.Avalonia（Windows Media Foundation）" FontSize="11.5"
+                             TextWrapping="Wrap"/>
+                </Grid>
+              </StackPanel>
+            </Border>
+
+            <Border Classes="card">
+              <StackPanel Spacing="6">
+                <TextBlock Text="许可证" FontWeight="SemiBold" FontSize="12.5"/>
+                <TextBlock Text="GNU General Public License v3.0" FontSize="11.5"/>
+                <TextBlock Text="版权 © 2026 highwindmx" Classes="dim" FontSize="11.5" Opacity="0.9"/>
+              </StackPanel>
+            </Border>
+
           </StackPanel>
-        </Border>
+        </ScrollViewer>
+      </TabItem>
 
-        <Button Height="30" HorizontalAlignment="Stretch" Content="复位工具条位置"
-                Click="OnResetPositions" ToolTip.Tip="浮动位置恢复默认（工具箱左中 / 缩略图贴底）"/>
-      </StackPanel>
-    </ScrollViewer>
+    </TabControl>
 
-    <!-- 底部 -->
+    <!-- ============ 底部 ============ -->
     <Border Grid.Row="2" Background="{DynamicResource YhChrome}"
             BorderThickness="0,1,0,0" BorderBrush="{DynamicResource YhBorder}" Padding="14,10">
       <Grid ColumnDefinitions="*,Auto">
         <TextBlock Grid.Column="0" Text="设置即时生效，保存在 %LOCALAPPDATA%\Yuehua\settings.json"
-                   Classes="dim" FontSize="10.5" VerticalAlignment="Center" TextWrapping="Wrap" Opacity="0.8"/>
-        <Button Grid.Column="1" Classes="accent" Height="30" MinWidth="86" Click="OnCloseClick">
+                   Classes="dim" FontSize="11.5" VerticalAlignment="Center" TextWrapping="Wrap" Opacity="0.8"/>
+        <Button Grid.Column="1" Classes="accent" Height="30" MinWidth="86" Click="OnCloseClick"
+                IsDefault="True" IsCancel="True">
           <TextBlock Text="完成" FontSize="11.5" VerticalAlignment="Center"/>
         </Button>
       </Grid>

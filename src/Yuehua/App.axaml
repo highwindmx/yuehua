@@ -1,5 +1,6 @@
 <Application xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:fluent="using:Avalonia.Themes.Fluent"
              x:Class="Yuehua.App"
              RequestedThemeVariant="Dark">
     <Application.Resources>
@@ -11,7 +12,16 @@
         </ResourceDictionary>
     </Application.Resources>
     <Application.Styles>
-        <FluentTheme />
+        <FluentTheme>
+            <FluentTheme.Palettes>
+                <!-- 强调色：#0F6CBD 上白字 5.38:1（默认 #0078D4 仅 4.53:1，刚过线）。
+                     走 Palettes 入口可让 Fluent 自动生成配套的 Light1/2/3、Dark1/2/3 色阶，
+                     比单独覆盖 SystemAccentColor brush 更完整（hover/pressed 态不会失配）。
+                     Palettes 是按 ThemeVariant 索引的字典，深浅两套都要给。 -->
+                <fluent:ColorPaletteResources x:Key="Light" Accent="#0F6CBD"/>
+                <fluent:ColorPaletteResources x:Key="Dark" Accent="#0F6CBD"/>
+            </FluentTheme.Palettes>
+        </FluentTheme>
         <StyleInclude Source="avares://Yuehua/Styles/Modern.axaml"/>
     </Application.Styles>
 </Application>

@@ -8,12 +8,18 @@ namespace Yuehua.Models;
 public class AppSettings
 {
     // ---------- 工具条样式 ----------
+    /// <summary>右侧面板宽度（像素），可拖拽调整。窄窗口下由视图层自动改为覆盖式浮层。</summary>
+    public double PanelWidth { get; set; } = 280;
+
     /// <summary>左侧标注工具箱浮动。</summary>
     public bool ToolboxFloating { get; set; } = true;
     /// <summary>底部缩略图条浮动。</summary>
     public bool ThumbsFloating { get; set; }
 
     // ---------- 显示行为 ----------
+    /// <summary>主题：0=跟随系统 1=浅色 2=深色（默认）。</summary>
+    public int ThemeMode { get; set; } = 2;
+
     /// <summary>浮动工具条的显现方式：常驻 / 空闲淡出 / 悬停上缘（默认，最不遮挡画面）。</summary>
     public ToolbarRevealMode RevealMode { get; set; } = ToolbarRevealMode.IdleFade;
 
@@ -25,6 +31,12 @@ public class AppSettings
 
     /// <summary>空闲自动淡出的空闲阈值（秒）。</summary>
     public double FadeDelaySeconds { get; set; } = 2;
+
+    /// <summary>
+    /// 减少动画：开启后所有浮层淡入淡出时长压到 1ms（等效关闭动画）。
+    /// 桌面端没有 CSS 的 prefers-reduced-motion，需自建开关（WCAG 2.3.3）。
+    /// </summary>
+    public bool ReduceMotion { get; set; }
 
     // ---------- 浮动位置 ----------
     public double? ToolboxX { get; set; }

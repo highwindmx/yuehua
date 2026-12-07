@@ -1,6 +1,8 @@
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
+using CommunityToolkit.Mvvm.Input;
+using Yuehua.Services;
 
 namespace Yuehua.Views;
 
@@ -10,11 +12,17 @@ public partial class MessageDialog : Window
     public MessageDialog()
     {
         InitializeComponent();
+        // Esc 关闭与 Enter 触发「知道了」（后者由 XAML 的 IsDefault/IsCancel 提供）
+        KeyBindings.Add(new KeyBinding
+        {
+            Gesture = KeyGesture.Parse("Escape"),
+            Command = new RelayCommand(() => Close())
+        });
+        Opened += (_, _) => UiAccessibility.ApplyNames(this);
     }
 
-    public MessageDialog(string title, string message, string? detail = null)
+    public MessageDialog(string title, string message, string? detail = null) : this()
     {
-        InitializeComponent();
         Title = title;
         MessageText.Text = message;
         DetailText.Text = detail ?? "";
@@ -24,9 +32,5 @@ public partial class MessageDialog : Window
     private void OnClose(object? sender, RoutedEventArgs e) => Close();
 
     private void OnTitleBarPointerPressed(object? sender, PointerPressedEventArgs e)
-    {
-        if (e.Source is Button) return;
-        var pt = e.GetCurrentPoint(this);
-        if (pt.Properties.IsLeftButtonPressed) BeginMoveDrag(e);
-    }
+        => TitleBarHelper.OnPointerPressed(this, sender, e);
 }

@@ -4,6 +4,7 @@ using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
 using Avalonia;
@@ -303,6 +304,41 @@ public partial class MainViewModel : ObservableObject
     /// <summary>是否处于原始像素模式。</summary>
     public bool IsActualMode => ViewScaleMode == ScaleMode.Actual;
     public bool HasMultiple => ImageCount > 1;
+
+    /// <summary>空画布引导层：没有任何图片、不在视频模式、也不是专注模式时显示。</summary>
+    public bool EmptyCanvasVisible => ImageCount == 0 && !VideoMode && UiVisible;
+
+    /// <summary>标题栏张数胶囊：至少两张图时才有意义。</summary>
+    public bool HasPositionBadge => ImageCount > 1;
+
+    /// <summary>右侧面板宽度（像素）；拖拽后写回设置，窄窗口下由视图层改为覆盖式浮层。</summary>
+    public double PanelWidth
+    {
+        get => Settings.PanelWidth;
+        set
+        {
+            var v = Math.Clamp(value, 200, 460);
+            if (Math.Abs(Settings.PanelWidth - v) < 0.5) return;
+            Settings.PanelWidth = v;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(PanelWidthEffective));
+            SettingsService.Save(Settings);
+        }
+    }
+
+    /// <summary>窗口宽度是否小于 700：窄窗下侧栏浮在画布右侧，不占独立列。</summary>
+    [ObservableProperty] private bool _isNarrowWindow;
+    /// <summary>窗口内容宽度，由视图层在 SizeChanged 时写入。</summary>
+    [ObservableProperty] private double _windowContentWidth = 1100;
+
+    partial void OnIsNarrowWindowChanged(bool value) => OnPropertyChanged(nameof(PanelWidthEffective));
+    partial void OnWindowContentWidthChanged(double value) => OnPropertyChanged(nameof(PanelWidthEffective));
+
+    /// <summary>窄窗下把侧栏压到「窗口宽 - 48」，至少留 220 给画布。</summary>
+    public double PanelWidthEffective => IsNarrowWindow
+        ? Math.Min(PanelWidth, Math.Max(220, WindowContentWidth - 48))
+        : PanelWidth;
+
     public bool HasAnnotations => _engine.Layers.Any(l => l.Items.Count > 0);
     public bool IsEffectTool => CurrentTool is ToolType.Mosaic or ToolType.Blur;
     public bool IsPixelExportMode => ExportModeEnum == ExportMode.Pixel;
@@ -326,6 +362,30 @@ public partial class MainViewModel : ObservableObject
     [ObservableProperty] private bool _thumbsFloating;
     [ObservableProperty] private ToolbarRevealMode _revealMode = ToolbarRevealMode.IdleFade;
     [ObservableProperty] private double _fadeDelaySeconds = 2;
+    [ObservableProperty] private bool _reduceMotion;
+
+    /// <summary>
+    /// 浮层淡入淡出时长，XAML 里所有 DoubleTransition.Duration 绑定到这里。
+    /// 开启"减少动画"时压到 1ms（等效关闭，又不破坏 Transition 的存在），否则 0.18s。
+    /// </summary>
+    public TimeSpan FadeDuration => ReduceMotion ? TimeSpan.FromMilliseconds(1) : TimeSpan.FromMilliseconds(180);
+
+    /// <summary>About 页展示的版本号，直接取程序集版本（与 csproj 的 Version 一致），避免两处硬编码漂移。</summary>
+    public string AppVersion
+    {
+        get
+        {
+            var v = Assembly.GetExecutingAssembly().GetName().Version;
+            return v is null ? "未知" : $"v{v.Major}.{v.Minor}.{v.Build}";
+        }
+    }
+
+    partial void OnReduceMotionChanged(bool value)
+    {
+        Settings.ReduceMotion = value;
+        SettingsService.Save(Settings);
+        OnPropertyChanged(nameof(FadeDuration));
+    }
 
     /// <summary>当前是否处于「空闲淡出」态（IdleFade 模式），由窗口空闲计时器驱动。</summary>
     private bool _faded;
@@ -337,6 +397,16 @@ public partial class MainViewModel : ObservableObject
         _thumbsFloating = Settings.ThumbsFloating;
         _revealMode = Settings.RevealMode;
         _fadeDelaySeconds = Settings.FadeDelaySeconds;
+        _reduceMotion = Settings.ReduceMotion;
+
+        // 主题：默认跟随系统；跟随模式下系统主题变化时同步顶栏的月亮/太阳图标。
+        ApplyThemeMode(Settings.ThemeMode);
+        if (Application.Current is { } app)
+            app.ActualThemeVariantChanged += (_, _) =>
+            {
+                if (Settings.ThemeMode == 0)
+                    IsDark = app.ActualThemeVariant == ThemeVariant.Dark;
+            };
 
         // 旧版设置文件只有 AutoFade（bool）没有 RevealMode：迁移一次后清掉旧字段。
         if (Settings.AutoFade is { } legacyAutoFade)
@@ -350,6 +420,39 @@ public partial class MainViewModel : ObservableObject
 
     private static readonly BoxShadows CardShadow =
         new(new BoxShadow { Blur = 20, OffsetX = 0, OffsetY = 4, Color = Color.FromArgb(0x5A, 0, 0, 0) });
+
+    /// <summary>主题模式：0=跟随系统 1=浅色 2=深色（设置对话框绑定）。</summary>
+    public int ThemeModeIndex
+    {
+        get => Math.Clamp(Settings.ThemeMode, 0, 2);
+        set
+        {
+            var v = Math.Clamp(value, 0, 2);
+            Settings.ThemeMode = v;
+            SettingsService.Save(Settings);
+            ApplyThemeMode(v);
+            OnPropertyChanged();
+        }
+    }
+
+    /// <summary>把设置里的主题模式应用到 Application，并同步图标用的 IsDark。</summary>
+    private void ApplyThemeMode(int mode)
+    {
+        var app = Application.Current;
+        if (app == null) return;
+        app.RequestedThemeVariant = mode switch
+        {
+            1 => ThemeVariant.Light,
+            2 => ThemeVariant.Dark,
+            _ => ThemeVariant.Default,
+        };
+        IsDark = mode switch
+        {
+            1 => false,
+            2 => true,
+            _ => app.ActualThemeVariant == ThemeVariant.Dark,
+        };
+    }
 
     /// <summary>0=常驻 1=空闲自动淡出（供设置对话框的 ComboBox；旧版「悬停上缘」已随顶栏固定而废弃，读到该值回落为「空闲自动淡出」）。</summary>
     public int RevealModeIndex
@@ -543,6 +646,8 @@ public partial class MainViewModel : ObservableObject
     {
         OnPropertyChanged(nameof(PositionText));
         OnPropertyChanged(nameof(HasMultiple));
+        OnPropertyChanged(nameof(HasPositionBadge));
+        OnPropertyChanged(nameof(EmptyCanvasVisible));
     }
 
     partial void OnAnnotateModeChanged(bool value)
@@ -675,6 +780,7 @@ public partial class MainViewModel : ObservableObject
         OnPropertyChanged(nameof(ThumbsBarVisible));
         OnPropertyChanged(nameof(PanelChromeVisible));
         OnPropertyChanged(nameof(BottomChromeVisible));
+        OnPropertyChanged(nameof(EmptyCanvasVisible));
     }
 
     partial void OnPanelVisibleChanged(bool value)
@@ -1170,8 +1276,6 @@ public partial class MainViewModel : ObservableObject
     [ObservableProperty] private double _videoPositionSeconds;
     /// <summary>总时长（秒），进度条上限。</summary>
     [ObservableProperty] private double _videoDurationSeconds;
-    /// <summary>已缓冲位置（秒），用于提示加载进度。</summary>
-    [ObservableProperty] private double _videoBufferedSeconds;
     /// <summary>当前是否缓冲中（Loading / 首帧等待）。</summary>
     [ObservableProperty] private bool _videoBuffering;
     /// <summary>播放位置文本 mm:ss / h:mm:ss。</summary>
@@ -1218,6 +1322,8 @@ public partial class MainViewModel : ObservableObject
 
     /// <summary>速率文本，如「1.4×」。</summary>
     public string VideoSpeedText => $"{VideoSpeed:0.0}×";
+    /// <summary>底栏倍速按钮提示：当前倍率 + 点击行为 + 快捷键。</summary>
+    public string VideoSpeedTip => $"当前 {VideoSpeedText} · 点击加速 0.2× · C 加速 / X 减速";
     /// <summary>右键菜单：加速文案带上目标速率。</summary>
     public string VideoSpeedUpText => $"加速  C（{VideoSpeedText} → {StepSpeed(+1)}）";
     /// <summary>右键菜单：减速文案带上目标速率。</summary>
@@ -1232,6 +1338,7 @@ public partial class MainViewModel : ObservableObject
     partial void OnVideoSpeedChanged(double value)
     {
         OnPropertyChanged(nameof(VideoSpeedText));
+        OnPropertyChanged(nameof(VideoSpeedTip));
         OnPropertyChanged(nameof(VideoSpeedUpText));
         OnPropertyChanged(nameof(VideoSpeedDownText));
         OnPropertyChanged(nameof(VideoSpeedIsNormal));
@@ -1254,7 +1361,8 @@ public partial class MainViewModel : ObservableObject
         OnPropertyChanged(nameof(ThumbsBarVisible));
         OnPropertyChanged(nameof(BottomChromeVisible));
         OnPropertyChanged(nameof(TopChromeVisible));
-        // 进视频先给 2 秒提示：控制条从底部升起，够用户看清快捷键与「返回看图」，
+        OnPropertyChanged(nameof(EmptyCanvasVisible));
+        // 进视频先给 2 秒提示：控制条从底部升起，够用户看清快捷键与播放控制，
         // 之后随鼠标离开自动收起，进入纯画面状态。
         VideoChromePeek = value;
         if (!value)
@@ -1263,7 +1371,6 @@ public partial class MainViewModel : ObservableObject
             VideoIsPlaying = false;
             VideoPositionSeconds = 0;
             VideoDurationSeconds = 0;
-            VideoBufferedSeconds = 0;
             VideoBuffering = false;
             VideoPositionText = "00:00";
             VideoDurationText = "00:00";
@@ -1353,6 +1460,9 @@ public partial class MainViewModel : ObservableObject
     /// </summary>
     public bool OpenVideoExternal(string full, string? reason = null)
     {
+        // 每条「交系统播放器」的路都在这里留痕：复现时看 reason 就能一锤定音是哪条路触发的
+        // （体积超限 / GPU 不支持 / 解码失败 / 看门狗超时 / 手动切换）。
+        App.WriteDiag("video-external", $"调用 reason={reason ?? "(无)"} | VideoMode={VideoMode} | file={full}");
         VideoMode = false;
         VideoSource = null;
         ReleaseVideoAlias();
@@ -1599,10 +1709,8 @@ public partial class MainViewModel : ObservableObject
     [RelayCommand]
     private void ToggleTheme()
     {
-        var app = Application.Current;
-        if (app == null) return;
-        app.RequestedThemeVariant = IsDark ? ThemeVariant.Light : ThemeVariant.Dark;
-        IsDark = !IsDark;
+        // Ctrl+D 快速切换：把结果写入主题模式并落盘，避免下次启动被「跟随系统」覆盖。
+        ThemeModeIndex = IsDark ? 1 : 2;
     }
 
     [RelayCommand]

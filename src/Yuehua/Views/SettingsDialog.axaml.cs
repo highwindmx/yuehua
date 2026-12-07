@@ -30,12 +30,11 @@ public partial class SettingsDialog : Window
             Gesture = KeyGesture.Parse("Escape"),
             Command = new RelayCommand(() => Close(false))
         });
+        Opened += (_, _) => UiAccessibility.ApplyNames(this);
     }
 
     private void OnTitleBarPointerPressed(object? sender, PointerPressedEventArgs e)
-    {
-        if (e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) BeginMoveDrag(e);
-    }
+        => TitleBarHelper.OnPointerPressed(this, sender, e);
 
     private void OnCloseClick(object? sender, Avalonia.Interactivity.RoutedEventArgs e) => Close(false);
 

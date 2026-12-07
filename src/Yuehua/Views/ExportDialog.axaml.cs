@@ -35,12 +35,11 @@ public partial class ExportDialog : Window
             Gesture = KeyGesture.Parse("Escape"),
             Command = new RelayCommand(() => Close(false))
         });
+        Opened += (_, _) => Services.UiAccessibility.ApplyNames(this);
     }
 
     private void OnTitleBarPointerPressed(object? sender, PointerPressedEventArgs e)
-    {
-        if (e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) BeginMoveDrag(e);
-    }
+        => Services.TitleBarHelper.OnPointerPressed(this, sender, e);
 
     private void OnCancelClick(object? sender, Avalonia.Interactivity.RoutedEventArgs e) => Close(false);
 

@@ -112,4 +112,10 @@
   <StreamGeometry x:Key="ic_maximize">M5.5 5.5 L18.5 5.5 L18.5 18.5 L5.5 18.5 Z</StreamGeometry>
   <StreamGeometry x:Key="ic_restore">M8.5 5.5 L18.5 5.5 L18.5 15.5 L8.5 15.5 Z M5.5 8.5 L15.5 8.5 L15.5 18.5 L5.5 18.5 Z M8.5 5.5 L8.5 8.5 M18.5 15.5 L18.5 18.5</StreamGeometry>
   <StreamGeometry x:Key="ic_close">M6 6 L18 18 M18 6 L6 18</StreamGeometry>
+
+  <!-- ============ 对话框语义图标 ============ -->
+  <!-- 警告 / 错误：三角 + 感叹号（与ic_settings 的「配置」语义区分开） -->
+  <StreamGeometry x:Key="ic_warning">M12 3.5 L21.2 19.5 L2.8 19.5 Z M12 9.5 L12 14.5 M12 17 L12 17.01</StreamGeometry>
+  <!-- 信息：圆 + i -->
+  <StreamGeometry x:Key="ic_info">M12 3 A9 9 0 1 0 12 21 A9 9 0 1 0 12 3 Z M12 10.5 L12 16.5 M12 7.5 L12 7.51</StreamGeometry>
 </ResourceDictionary>

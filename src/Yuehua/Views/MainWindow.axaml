@@ -82,7 +82,18 @@
         IsVisible="{Binding TopChromeVisible}"
         Background="{DynamicResource YhGlassBar}"
         BorderThickness="0,0,0,1" BorderBrush="{DynamicResource YhGlassEdge}"
-        PointerPressed="OnTitleBarPointerPressed">
+        PointerPressed="OnTitleBarPointerPressed"
+        DoubleTapped="OnTitleBarDoubleTapped">
+      <!-- 自绘标题栏的 Win11 基线行为：双击最大化/还原（code-behind）、
+           右键系统菜单（Alt+Space 仍由原生窗口处理）。排除按钮区域由拖拽 helper 统一处理。 -->
+      <Border.ContextMenu>
+        <ContextMenu>
+          <MenuItem Header="还原 / 最大化" Click="OnMaxRestore"/>
+          <MenuItem Header="最小化" Click="OnMinimize"/>
+          <Separator/>
+          <MenuItem Header="关闭" Click="OnCloseWindow"/>
+        </ContextMenu>
+      </Border.ContextMenu>
       <Grid ColumnDefinitions="Auto,*,Auto">
         <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center"
                     Margin="10,0,4,0" Spacing="7">
@@ -90,12 +101,25 @@
           <TextBlock Text="阅画" FontWeight="SemiBold" FontSize="12.5" VerticalAlignment="Center"/>
           <TextBlock Text="{Binding FileName}" Classes="dim" VerticalAlignment="Center"
                      MaxWidth="420" TextTrimming="CharacterEllipsis"/>
+          <!-- A1：张数胶囊。看图时最关心的「第几张 / 共几张」上移到视线起点，底栏不再重复。 -->
+          <Border IsVisible="{Binding HasPositionBadge}" VerticalAlignment="Center"
+                  CornerRadius="8" Padding="6,2" Background="{DynamicResource YhHover}"
+                  BorderBrush="{DynamicResource YhBorder}" BorderThickness="1">
+            <TextBlock Text="{Binding PositionText}" Classes="dim" FontSize="11" VerticalAlignment="Center"/>
+          </Border>
         </StackPanel>
 
         <!-- 顶部工具条（已并入标题栏：文件 / 导航 / 标注 / 视图开关）。专注模式下隐藏，仅留品牌与窗口控制 -->
         <ScrollViewer Grid.Column="1" IsVisible="{Binding UiVisible}"
                       HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
           <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Spacing="1" Margin="6,0">
+            <!-- 视频专属：用系统播放器打开（原「更多」Flyout 折叠项，改为顶部常驻） -->
+            <StackPanel Orientation="Horizontal" Spacing="1" IsVisible="{Binding VideoMode}">
+              <Button Classes="tb" Click="OnVideoOpenExternal" ToolTip.Tip="用系统播放器打开（内嵌解码不兼容时的出口）">
+                <Path Classes="icon" Data="{StaticResource ic_external}"/>
+              </Button>
+              <Rectangle Classes="sep"/>
+            </StackPanel>
             <!-- 图像专属：打开图片 / 打开文件夹 / 另存为。视频模式下整组隐藏（它们对视频没有意义） -->
             <StackPanel Orientation="Horizontal" Spacing="1" IsVisible="{Binding IsImageMode}">
               <Button Classes="tb" ToolTip.Tip="打开图片" Click="OnOpenFile">
@@ -170,6 +194,11 @@
          CPU 兜底路径是原生子 HWND，浮层会被它盖住，只是显示退化，不会崩。 -->
     <Border Grid.Row="0" Grid.RowSpan="3" Grid.ColumnSpan="2" x:Name="VideoLayer"
             IsVisible="{Binding VideoMode}" Background="{DynamicResource YhCanvas}" ZIndex="1">
+      <Border.Transitions>
+        <Transitions>
+          <DoubleTransition Property="Opacity" Duration="{Binding FadeDuration}"/>
+        </Transitions>
+      </Border.Transitions>
       <Grid>
         <!-- 播放器：关闭库自带控制条，统一用底部阅画风格工具条 -->
         <Panel x:Name="VideoSurfaceHost">
@@ -199,29 +228,37 @@
               </ContextMenu>
             </Border.ContextMenu>
           </Border>
+          <!-- B1 文件名角标：顶栏在视频模式折叠，控制条升起时把片名补回左上角 -->
+          <Border IsVisible="{Binding VideoChromePeek}" IsHitTestVisible="False"
+                  HorizontalAlignment="Left" VerticalAlignment="Top" Margin="12,10,0,0"
+                  CornerRadius="6" Background="{DynamicResource YhToastBack}" Padding="9,5">
+            <TextBlock Text="{Binding VideoName}" FontSize="12" MaxWidth="360"
+                       Foreground="{DynamicResource YhToastFore}" TextTrimming="CharacterEllipsis"/>
+          </Border>
+
           <!-- 变速提示：画面顶部浮出「1.4×」，1.1 秒后自动消失，不挡点击 -->
           <Border IsVisible="{Binding VideoSpeedToastVisible}" IsHitTestVisible="False"
                   HorizontalAlignment="Center" VerticalAlignment="Top" Margin="0,26,0,0"
-                  CornerRadius="15" Background="#8C000000" Padding="16,6">
+                  CornerRadius="15" Background="{DynamicResource YhToastBack}" Padding="16,6">
             <TextBlock Text="{Binding VideoSpeedToastText}" FontSize="18" FontWeight="SemiBold"
-                       Foreground="#FFFFFFFF" VerticalAlignment="Center"/>
+                       Foreground="{DynamicResource YhToastFore}" VerticalAlignment="Center"/>
           </Border>
           <!-- 暂停水印：画面正中一个半透明 ⏸。两条竖条用 Rectangle 摆，避免 Path 描边的
                包围盒偏移导致看着不居中。仅在「已就绪 + 已暂停 + 未缓冲」时出现。 -->
           <Border IsVisible="{Binding VideoPauseMark}" IsHitTestVisible="False"
                   HorizontalAlignment="Center" VerticalAlignment="Center"
-                  Width="92" Height="92" CornerRadius="46" Background="#5C000000">
+                  Width="92" Height="92" CornerRadius="46" Background="{DynamicResource YhPauseVeil}">
             <StackPanel Orientation="Horizontal" Spacing="10"
                         HorizontalAlignment="Center" VerticalAlignment="Center">
-              <Rectangle Width="6" Height="30" RadiusX="2.5" RadiusY="2.5" Fill="#F2FFFFFF"/>
-              <Rectangle Width="6" Height="30" RadiusX="2.5" RadiusY="2.5" Fill="#F2FFFFFF"/>
+              <Rectangle Width="6" Height="30" RadiusX="2.5" RadiusY="2.5" Fill="{DynamicResource YhPauseFore}"/>
+              <Rectangle Width="6" Height="30" RadiusX="2.5" RadiusY="2.5" Fill="{DynamicResource YhPauseFore}"/>
             </StackPanel>
           </Border>
           <!-- 底部诊断条：只承载后端异常/降级提示（GPU 回退、解码告警），覆盖在画面上，不占布局行 -->
           <Border VerticalAlignment="Bottom" IsVisible="{Binding HasRuntimeStatus}"
                   Background="{DynamicResource YhChrome}" Padding="10,4"
                   BorderBrush="{DynamicResource YhBorder}" BorderThickness="0,1,0,0">
-            <TextBlock Text="{Binding RuntimeStatusText}" Classes="dim" FontSize="10.5"
+            <TextBlock Text="{Binding RuntimeStatusText}" Classes="dim" FontSize="11.5"
                        VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
           </Border>
         </Panel>
@@ -230,6 +267,27 @@
 
     <!-- ==================== 浮动工具条层（叠在画布之上）==================== -->
     <Grid Grid.Row="1" Grid.Column="0" x:Name="Overlay" Background="{x:Null}">
+
+        <!-- ====== A2 空画布引导：没有任何图片时的落点提示 ======
+             不拦截命中测试，拖放落到窗口任意位置都能打开图片。 -->
+        <Border IsVisible="{Binding EmptyCanvasVisible}" IsHitTestVisible="False"
+                HorizontalAlignment="Center" VerticalAlignment="Center"
+                CornerRadius="14" Padding="30,24" MaxWidth="420"
+                Background="{DynamicResource YhGlassPanel}"
+                BorderBrush="{DynamicResource YhBorder}" BorderThickness="1">
+          <StackPanel HorizontalAlignment="Center" Spacing="12">
+            <Path Classes="icon" Width="38" Height="38" Stretch="Uniform"
+                  Data="{StaticResource ic_open}" HorizontalAlignment="Center"/>
+            <TextBlock Text="拖入图片，或点击顶栏「打开」" FontSize="15" FontWeight="SemiBold"
+                       HorizontalAlignment="Center" TextAlignment="Center"/>
+            <TextBlock Text="← → 翻页    滚轮缩放    Ctrl+R 适应画布    F11 专注模式"
+                       Classes="dim" FontSize="11.5" HorizontalAlignment="Center"
+                       TextAlignment="Center" TextWrapping="Wrap"/>
+            <TextBlock Text="支持逐张图片与整个文件夹；视频可直接拖入内嵌播放"
+                       Classes="dim" FontSize="11" HorizontalAlignment="Center"
+                       TextAlignment="Center" TextWrapping="Wrap" Opacity="0.75"/>
+          </StackPanel>
+        </Border>
 
         <!-- ====== 左侧标注工具箱（仅标注模式出现）====== -->
         <Border x:Name="ToolBoxCard" Classes="floatpanel"
@@ -245,7 +303,7 @@
                 Padding="4,5">
           <Border.Transitions>
             <Transitions>
-              <DoubleTransition Property="Opacity" Duration="0:0:0.18"/>
+              <DoubleTransition Property="Opacity" Duration="{Binding FadeDuration}"/>
             </Transitions>
           </Border.Transitions>
           <StackPanel Orientation="Vertical" Spacing="2">
@@ -257,17 +315,26 @@
               </StackPanel>
             </Border>
 
+            <!-- A3：按「选择 / 形状 / 笔刷与效果」分三组，组首用单字标签占位，
+                 不撑宽工具箱（仍是一个拇指宽的竖条），扫描成本比 9 个平铺低。 -->
+            <TextBlock Text="选" Classes="dim" FontSize="11" HorizontalAlignment="Center" Margin="0,1,0,0"/>
             <views:ToolButton Tool="Select"    ToolTip.Tip="选择 / 平移" Command="{Binding SelectToolCommand}" CommandParameter="{x:Static vm:ToolType.Select}"><Path Classes="icon" Data="{StaticResource ic_cursor}"/></views:ToolButton>
+
+            <Rectangle Height="1" Fill="{DynamicResource YhBorder}" Margin="4,4"/>
+            <TextBlock Text="形" Classes="dim" FontSize="11" HorizontalAlignment="Center"/>
             <views:ToolButton Tool="Rectangle" ToolTip.Tip="矩形"       Command="{Binding SelectToolCommand}" CommandParameter="{x:Static vm:ToolType.Rectangle}"><Path Classes="icon" Data="{StaticResource ic_rect}"/></views:ToolButton>
             <views:ToolButton Tool="Ellipse"   ToolTip.Tip="椭圆"       Command="{Binding SelectToolCommand}" CommandParameter="{x:Static vm:ToolType.Ellipse}"><Path Classes="icon" Data="{StaticResource ic_ellipse}"/></views:ToolButton>
             <views:ToolButton Tool="Arrow"     ToolTip.Tip="箭头"       Command="{Binding SelectToolCommand}" CommandParameter="{x:Static vm:ToolType.Arrow}"><Path Classes="icon" Data="{StaticResource ic_arrow}"/></views:ToolButton>
             <views:ToolButton Tool="Line"      ToolTip.Tip="直线"       Command="{Binding SelectToolCommand}" CommandParameter="{x:Static vm:ToolType.Line}"><Path Classes="icon" Data="{StaticResource ic_line}"/></views:ToolButton>
             <views:ToolButton Tool="Text"      ToolTip.Tip="文字"       Command="{Binding SelectToolCommand}" CommandParameter="{x:Static vm:ToolType.Text}"><Path Classes="icon" Data="{StaticResource ic_text}"/></views:ToolButton>
+
+            <Rectangle Height="1" Fill="{DynamicResource YhBorder}" Margin="4,4"/>
+            <TextBlock Text="效" Classes="dim" FontSize="11" HorizontalAlignment="Center"/>
             <views:ToolButton Tool="Pen"       ToolTip.Tip="画笔"       Command="{Binding SelectToolCommand}" CommandParameter="{x:Static vm:ToolType.Pen}"><Path Classes="icon" Data="{StaticResource ic_pen}"/></views:ToolButton>
             <views:ToolButton Tool="Mosaic"    ToolTip.Tip="马赛克"     Command="{Binding SelectToolCommand}" CommandParameter="{x:Static vm:ToolType.Mosaic}"><Path Classes="icon" Data="{StaticResource ic_mosaic}"/></views:ToolButton>
             <views:ToolButton Tool="Blur"      ToolTip.Tip="模糊"       Command="{Binding SelectToolCommand}" CommandParameter="{x:Static vm:ToolType.Blur}"><Path Classes="icon" Data="{StaticResource ic_blur}"/></views:ToolButton>
 
-            <Rectangle Height="1" Fill="{DynamicResource YhBorder}" Margin="4,5"/>
+            <Rectangle Height="1" Fill="{DynamicResource YhBorder}" Margin="4,4"/>
 
             <Button x:Name="ColorChip" Classes="mini" Width="30" Height="28" ToolTip.Tip="标注颜色">
               <Border Width="18" Height="18" CornerRadius="4"
@@ -276,14 +343,15 @@
               <Button.Flyout>
                 <Flyout Placement="RightEdgeAlignedTop">
                   <WrapPanel Width="132" Margin="2">
-                    <Button Classes="chip" Background="#FFE5484D" Tag="#FFE5484D" Click="OnPresetColor"/>
-                    <Button Classes="chip" Background="#FFF76B15" Tag="#FFF76B15" Click="OnPresetColor"/>
-                    <Button Classes="chip" Background="#FFD8A21A" Tag="#FFD8A21A" Click="OnPresetColor"/>
-                    <Button Classes="chip" Background="#FF2FA84F" Tag="#FF2FA84F" Click="OnPresetColor"/>
-                    <Button Classes="chip" Background="#FF1D9BF0" Tag="#FF1D9BF0" Click="OnPresetColor"/>
-                    <Button Classes="chip" Background="#FF7C5CFF" Tag="#FF7C5CFF" Click="OnPresetColor"/>
-                    <Button Classes="chip" Background="#FF1E1E22" Tag="#FF1E1E22" Click="OnPresetColor"/>
-                    <Button Classes="chip" Background="#FFFFFFFF" Tag="#FFFFFFFF" Click="OnPresetColor"/>
+                    <!-- Flyout 打开时才进视觉树，helper 在 Opened 时遍历不到，这里显式命名 -->
+                    <Button Classes="chip" Background="#FFE5484D" Tag="#FFE5484D" Click="OnPresetColor" AutomationProperties.Name="红色"/>
+                    <Button Classes="chip" Background="#FFF76B15" Tag="#FFF76B15" Click="OnPresetColor" AutomationProperties.Name="橙色"/>
+                    <Button Classes="chip" Background="#FFD8A21A" Tag="#FFD8A21A" Click="OnPresetColor" AutomationProperties.Name="黄色"/>
+                    <Button Classes="chip" Background="#FF2FA84F" Tag="#FF2FA84F" Click="OnPresetColor" AutomationProperties.Name="绿色"/>
+                    <Button Classes="chip" Background="#FF1D9BF0" Tag="#FF1D9BF0" Click="OnPresetColor" AutomationProperties.Name="蓝色"/>
+                    <Button Classes="chip" Background="#FF7C5CFF" Tag="#FF7C5CFF" Click="OnPresetColor" AutomationProperties.Name="紫色"/>
+                    <Button Classes="chip" Background="#FF1E1E22" Tag="#FF1E1E22" Click="OnPresetColor" AutomationProperties.Name="黑色"/>
+                    <Button Classes="chip" Background="#FFFFFFFF" Tag="#FFFFFFFF" Click="OnPresetColor" AutomationProperties.Name="白色"/>
                   </WrapPanel>
                 </Flyout>
               </Button.Flyout>
@@ -298,7 +366,7 @@
                 Margin="0,10,0,0" Padding="5,4">
           <StackPanel Orientation="Horizontal" Spacing="3">
             <TextBlock Text="对比" Classes="dim" FontSize="11" VerticalAlignment="Center" Margin="3,0,4,0"/>
-            <TextBlock Text="{Binding CompareName}" Classes="dim" FontSize="10.5" VerticalAlignment="Center"
+            <TextBlock Text="{Binding CompareName}" Classes="dim" FontSize="11.5" VerticalAlignment="Center"
                        MaxWidth="150" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding CompareName}"/>
             <Rectangle Classes="sep"/>
             <Button Classes="mini" Width="26" Height="24" Command="{Binding RotateCompareLineCommand}"
@@ -340,7 +408,7 @@
                 Padding="4,3">
           <Border.Transitions>
             <Transitions>
-              <DoubleTransition Property="Opacity" Duration="0:0:0.18"/>
+              <DoubleTransition Property="Opacity" Duration="{Binding FadeDuration}"/>
             </Transitions>
           </Border.Transitions>
           <StackPanel Orientation="Vertical">
@@ -352,7 +420,7 @@
               </StackPanel>
             </Border>
 
-            <TextBlock Text="{Binding ThumbsProgress}" Classes="dim" FontSize="10"
+            <TextBlock Text="{Binding ThumbsProgress}" Classes="dim" FontSize="11"
                        IsVisible="{Binding ThumbsLoading}" HorizontalAlignment="Center"
                        Margin="0,1,0,2"/>
 
@@ -375,7 +443,7 @@
                       <Border Height="56" ClipToBounds="True">
                         <Image Source="{Binding Image}" Stretch="Uniform"/>
                       </Border>
-                      <TextBlock Text="{Binding Name}" Classes="dim" FontSize="10"
+                      <TextBlock Text="{Binding Name}" Classes="dim" FontSize="11"
                                  HorizontalAlignment="Center" TextTrimming="CharacterEllipsis" Margin="0,2,0,0"/>
                     </StackPanel>
                   </Border>
@@ -402,22 +470,23 @@
           <Button Classes="tb" Command="{Binding ZoomOutCommand}" ToolTip.Tip="缩小  -">
             <Path Classes="icon" Data="{StaticResource ic_zoom_out}"/>
           </Button>
-          <Slider Width="118" Minimum="0" Maximum="1000" SmallChange="10" LargeChange="100"
+          <!-- 看图以画布滚轮缩放为主，滑条缩到 88px，把底栏宽度让给状态文字与张数 -->
+          <Slider Width="88" Minimum="0" Maximum="1000" SmallChange="10" LargeChange="100"
                   Value="{Binding ZoomSliderValue}" VerticalAlignment="Center"
-                  ToolTip.Tip="缩放 1%~800%（对数刻度）"/>
+                  ToolTip.Tip="缩放 1%~800%（对数刻度）；画布上滚轮缩放更快"/>
           <Button Classes="tb" Command="{Binding ZoomInCommand}" ToolTip.Tip="放大  +">
             <Path Classes="icon" Data="{StaticResource ic_zoom_in}"/>
           </Button>
           <!-- 百分比：可直接输入，点击右侧箭头展开 13 档预设 -->
-          <Border VerticalAlignment="Center" Height="24" CornerRadius="5" Margin="2,0,0,0"
-                  Background="{DynamicResource YhHover}" BorderBrush="{DynamicResource YhBorder}"
+          <Border VerticalAlignment="Center" Height="28" CornerRadius="5" Margin="2,0,0,0"
+                  Background="{DynamicResource YhHover}" BorderBrush="{DynamicResource YhInputBorder}"
                   BorderThickness="1">
             <StackPanel Orientation="Horizontal">
-              <TextBox x:Name="ZoomBox" Width="46" Height="22" BorderThickness="0"
+              <TextBox x:Name="ZoomBox" Width="46" Height="26" BorderThickness="0"
                        Background="Transparent" FontSize="11" Text="{Binding ZoomPercentBoxText}"
                        VerticalContentAlignment="Center" HorizontalContentAlignment="Center"
                        ToolTip.Tip="直接输入缩放比例，如 150 或 150%" KeyDown="OnZoomBoxKeyDown"/>
-              <Button x:Name="ZoomPresetsButton" Classes="mini" Width="18" Height="22"
+              <Button x:Name="ZoomPresetsButton" Classes="mini" Width="22" Height="26"
                       ToolTip.Tip="预设缩放比例">
                 <Path Classes="icon" Data="{StaticResource ic_thumbs}" Width="9" Height="9"/>
                 <Button.Flyout>
@@ -458,9 +527,11 @@
             <Path Classes="icon" Data="{StaticResource ic_next}"/>
           </Button>
         </StackPanel>
-        <!-- 底部（视频模式）：播放控制条。跨满整条状态栏，进度条用 * 列吃掉剩余宽度 -->
+        <!-- 底部（视频模式）：播放控制条。跨满整条状态栏，进度条用 * 列吃掉剩余宽度。
+             控制项顺序：播放/快退/进度/快进 | 倍速/循环/全屏 | 音量（喇叭在最右）。
+             系统播放器入口在顶部工具栏（属文件类操作），不再折叠进「更多」。 -->
         <Grid Grid.Column="0" Grid.ColumnSpan="3" VerticalAlignment="Center"
-              ColumnDefinitions="Auto,Auto,Auto,*,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto"
+              ColumnDefinitions="Auto,Auto,Auto,*,Auto,Auto,Auto,Auto,Auto,Auto,Auto"
               IsVisible="{Binding VideoMode}">
           <Button Grid.Column="0" Classes="tb" Click="OnVideoPlayPause" ToolTip.Tip="播放 / 暂停  空格">
             <Panel>
@@ -475,39 +546,73 @@
                      VerticalAlignment="Center" MinWidth="46" Margin="4,0,2,0" TextAlignment="Right"/>
           <!-- 进度条：PointerPressed/Released 在 code-behind 用 Tunnel + handledEventsToo 挂，
                XAML 上挂会被 Slider 自己的类处理吞掉（于是拖动时值被定时同步写回，看着像拖不动）。
-               Width 不设，靠 * 列撑满；MinWidth 只兜住极窄窗口。 -->
-          <Slider Grid.Column="3" x:Name="VideoProgress" Minimum="0" MinWidth="140"
-                  HorizontalAlignment="Stretch"
-                  Maximum="{Binding VideoDurationSeconds}"
-                  Value="{Binding VideoPositionSeconds}"
-                  VerticalAlignment="Center"
-                  ToolTip.Tip="拖动定位播放位置"/>
+               Width 不设，靠 * 列撑满；MinWidth 只兜住极窄窗口。
+               原先叠在 Slider 下方的缓冲蓝条已移除：与进度条自身的强调色填充语义重复，
+               且独立成一根线，视觉上像多出一条轨道。 -->
+          <Grid Grid.Column="3" x:Name="VideoProgressHost">
+            <Slider x:Name="VideoProgress" Minimum="0" MinWidth="140"
+                    HorizontalAlignment="Stretch"
+                    Maximum="{Binding VideoDurationSeconds}"
+                    Value="{Binding VideoPositionSeconds}"
+                    VerticalAlignment="Center"
+                    ToolTip.Tip="拖动定位播放位置"/>
+          </Grid>
           <TextBlock Grid.Column="4" Text="{Binding VideoDurationText}" Classes="dim" FontSize="11"
                      VerticalAlignment="Center" MinWidth="46" Margin="4,0,4,0"/>
           <Button Grid.Column="5" Classes="tb" Click="OnVideoForward" ToolTip.Tip="快进 10 秒  →">
             <Path Classes="icon" Data="{StaticResource ic_next}"/>
           </Button>
           <Rectangle Grid.Column="6" Classes="sep"/>
-          <Button Grid.Column="7" Classes="tb" Click="OnVideoMute" ToolTip.Tip="静音 / 取消静音  M">
-            <Panel>
-              <Path Classes="icon" Data="{StaticResource ic_volume}" IsVisible="{Binding !VideoMuted}"/>
-              <Path Classes="icon" Data="{StaticResource ic_mute}" IsVisible="{Binding VideoMuted}"/>
-            </Panel>
+          <!-- 播放控制按钮（倍速 / 循环 / 全屏）集中在喇叭左侧，音量组收在最右端。 -->
+          <!-- B2：常驻倍速按钮，点击直接 +0.2× 并弹出预设菜单（右键菜单仍保留 C/X 说明） -->
+          <Button Grid.Column="7" x:Name="VideoSpeedButton" Classes="tb" Click="OnVideoSpeedButton" ToolTip.Tip="{Binding VideoSpeedTip}">
+            <TextBlock Text="{Binding VideoSpeedText}" FontSize="11.5" VerticalAlignment="Center"/>
+            <Button.Flyout>
+              <Flyout Placement="TopEdgeAlignedRight">
+                <StackPanel Spacing="2" MinWidth="112">
+                  <TextBlock Text="播放速度" Classes="dim" FontSize="11" Margin="4,0,0,3"/>
+                  <Button Classes="tb-auto" Content="0.5×" Click="OnSpeedPresetClick" Tag="0.5"/>
+                  <Button Classes="tb-auto" Content="1.0×" Click="OnSpeedPresetClick" Tag="1.0"/>
+                  <Button Classes="tb-auto" Content="1.5×" Click="OnSpeedPresetClick" Tag="1.5"/>
+                  <Button Classes="tb-auto" Content="2.0×" Click="OnSpeedPresetClick" Tag="2.0"/>
+                  <Button Classes="tb-auto" Content="4.0×" Click="OnSpeedPresetClick" Tag="4.0"/>
+                </StackPanel>
+              </Flyout>
+            </Button.Flyout>
           </Button>
-          <Slider Grid.Column="8" Width="64" Minimum="0" Maximum="1" Value="{Binding VideoVolume}"
-                  VerticalAlignment="Center" ToolTip.Tip="音量"/>
-          <ToggleButton Grid.Column="9" Classes="tb" IsChecked="{Binding VideoLoop}" ToolTip.Tip="循环播放">
+          <!-- 循环播放从原「更多」Flyout 提出为底部常驻按钮（播放时高频切换） -->
+          <ToggleButton Grid.Column="8" Classes="tb" IsChecked="{Binding VideoLoop}" ToolTip.Tip="循环播放">
             <Path Classes="icon" Data="{StaticResource ic_loop}"/>
           </ToggleButton>
-          <Button Grid.Column="10" Classes="tb" Click="OnVideoFullscreen" ToolTip.Tip="全屏  F">
+          <Button Grid.Column="9" Classes="tb" Click="OnVideoFullscreen" ToolTip.Tip="全屏  F">
             <Path Classes="icon" Data="{StaticResource ic_fullscreen}"/>
           </Button>
-          <!-- 内嵌加载慢 / 解码不兼容时的手动出口：不必等看门狗超时 -->
-          <Button Grid.Column="11" Classes="tb" Click="OnVideoOpenExternal" ToolTip.Tip="用系统播放器打开">
-            <Path Classes="icon" Data="{StaticResource ic_external}"/>
-          </Button>
-          <Button Grid.Column="12" Classes="tb-auto" Command="{Binding ExitVideoCommand}" Content="返回看图"
-                  ToolTip.Tip="返回看图  Esc" Margin="2,0,0,0"/>
+          <!-- 音量组：喇叭图标与滑条放进同一个固定 30px 高的行内容器，两者都按中心对齐。
+               Slider 不设 Height 时 Fluent 默认高度大于按钮，track 中心线会与图标中心错开。 -->
+          <StackPanel Grid.Column="10" Orientation="Horizontal" ClipToBounds="False"
+                      Height="34" VerticalAlignment="Center">
+            <Button Classes="tb" Click="OnVideoMute" ToolTip.Tip="静音 / 取消静音  M"
+                    VerticalAlignment="Center">
+              <Panel>
+                <Path Classes="icon" Data="{StaticResource ic_volume}" IsVisible="{Binding !VideoMuted}"/>
+                <Path Classes="icon" Data="{StaticResource ic_mute}" IsVisible="{Binding VideoMuted}"/>
+              </Panel>
+            </Button>
+            <Slider Width="56" Height="30" Minimum="0" Maximum="1"
+                    Value="{Binding VideoVolume, Mode=TwoWay}" Background="Transparent"
+                    ClipToBounds="False" VerticalAlignment="Center" ToolTip.Tip="音量">
+              <!-- Fluent Slider 的 track 中心线在控件顶 +24px，17px 图标中心在 +15.5px，
+                   天然下偏 8.5px。RenderTransform 只平移视觉、不参与布局；
+                   headless 实测补偿后两者中心差值 0.00px（诊断见 tools/geometry-probe）。
+                   容器高 34（原 30）给 thumb 留足垂直空间，避免下沿被控制条裁切。 -->
+              <Slider.RenderTransform>
+                <TranslateTransform Y="-8.5"/>
+              </Slider.RenderTransform>
+            </Slider>
+            <TextBlock Text="{Binding VideoVolume, StringFormat={}{0:P0}}" Classes="dim"
+                       FontSize="11" Width="30" TextAlignment="Right" VerticalAlignment="Center"
+                       ToolTip.Tip="当前音量"/>
+          </StackPanel>
         </Grid>
         <!-- 右侧：面板 / 缩略图开关（仅图片模式） -->
         <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="1" VerticalAlignment="Center" Margin="8,0,0,0"
@@ -524,9 +629,15 @@
     </Border>
 
     <!-- ==================== 右侧面板 ==================== -->
-    <Border Grid.Row="1" Grid.Column="1" Classes="panel"
-            IsVisible="{Binding PanelChromeVisible}" Width="280">
-      <Grid RowDefinitions="Auto,*">
+    <Border Grid.Row="1" Grid.Column="1" Classes="panel" x:Name="SidePanel"
+            IsVisible="{Binding PanelChromeVisible}" Width="{Binding PanelWidthEffective}">
+      <Grid ColumnDefinitions="5,*">
+        <!-- A5：左缘拖拽把手。窄窗下由 code-behind 把整个面板切到画布列做覆盖式浮层。 -->
+        <Border Grid.Column="0" Background="Transparent" Cursor="SizeWestEast"
+                ToolTip.Tip="拖动调整面板宽度"
+                PointerPressed="OnPanelGripPressed" PointerMoved="OnPanelGripMoved"
+                PointerReleased="OnPanelGripReleased" PointerCaptureLost="OnPanelGripReleased"/>
+        <Grid Grid.Column="1" RowDefinitions="Auto,*">
         <Grid Grid.Row="0" ColumnDefinitions="*,Auto" Margin="10,7,6,4">
           <TextBlock Text="面板" Classes="dim" FontSize="11.5" VerticalAlignment="Center"/>
           <Button Grid.Column="1" Classes="mini" Width="26" Height="24" Click="OnClosePanel" ToolTip.Tip="关闭侧边栏">
@@ -669,7 +780,7 @@
                   <TextBlock Text="{Binding FileName}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
                   <TextBlock Text="{Binding StatusText}" Classes="dim" TextTrimming="CharacterEllipsis"/>
                   <Button Classes="linkpath" Click="OnCopyPathClick" ToolTip.Tip="点击复制完整路径">
-                    <TextBlock Text="{Binding FullPath}" Classes="dim" FontSize="10.5"
+                    <TextBlock Text="{Binding FullPath}" Classes="dim" FontSize="11.5"
                                TextTrimming="CharacterEllipsis" Opacity="0.8"/>
                   </Button>
                 </StackPanel>
@@ -700,7 +811,7 @@
               </Border>
 
               <TextBlock Text="导出会保留当前旋转 / 翻转；缩放仍以原始像素为准（不会放大模糊）。"
-                         Classes="dim" FontSize="10.5" TextWrapping="Wrap" Opacity="0.8"/>
+                         Classes="dim" FontSize="11.5" TextWrapping="Wrap" Opacity="0.8"/>
 
               <Button Height="30" HorizontalAlignment="Stretch" Classes="accent"
                       ToolTip.Tip="另存为…  Ctrl+S" Click="OnExportClick">
@@ -713,6 +824,7 @@
           </ScrollViewer>
         </TabItem>
       </TabControl>
+      </Grid>
       </Grid>
     </Border>
   </Grid>

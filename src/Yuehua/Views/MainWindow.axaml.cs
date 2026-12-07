@@ -61,6 +61,9 @@ public partial class MainWindow : Window
         _vm = new MainViewModel();
         DataContext = _vm;
 
+        // 纯图标按钮的可访问名称：窗口打开后从 ToolTip 统一搬运一次（无障碍 4.1.2）。
+        Opened += (_, _) => Services.UiAccessibility.ApplyNames(this);
+
         // 默认窗口大小：取主屏工作区的较小比例并居中，避免一打开就占满屏幕。
         var golden = 0.56;
         var screen = Screens.Primary;
@@ -71,6 +74,10 @@ public partial class MainWindow : Window
             Height = Math.Clamp((int)(wa.Height * golden), MinHeight, wa.Height);
             WindowStartupLocation = WindowStartupLocation.CenterScreen;
         }
+
+        // A5：窗口尺寸变化时切换侧栏布局（独立列 / 覆盖式浮层）
+        SizeChanged += (_, e) => ApplyResponsiveLayout(e.NewSize.Width);
+        ApplyResponsiveLayout(Width);
 
         // 关闭前：若有未保存的视图变换（旋转 / 翻转），弹「是否保存」提示
         Closing += OnClosing;
@@ -103,7 +110,8 @@ public partial class MainWindow : Window
         this.AddHandler(KeyDownEvent, (_, _) => _lastInput = DateTime.Now,
             RoutingStrategies.Tunnel, handledEventsToo: true);
         _idleTimer.Tick += OnIdleTick;
-        _idleTimer.Start();
+        // 常驻模式没有淡出逻辑，没必要让计时器每 220ms 空转一次。
+        if (_vm.RevealMode != ToolbarRevealMode.Always) _idleTimer.Start();
         Closed += (_, _) => _idleTimer.Stop();
 
         // 拖拽打开
@@ -247,6 +255,54 @@ public partial class MainWindow : Window
                 break;
             }
         }
+    }
+
+    // ---------- A5 右侧面板：宽度拖拽 + 窄窗覆盖式浮层 ----------
+    private bool _panelResizing;
+    private double _panelResizeStartX;
+    private double _panelResizeStartWidth;
+
+    private void OnPanelGripPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed || sender is not Control c) return;
+        _panelResizing = true;
+        _panelResizeStartX = e.GetPosition(this).X;
+        _panelResizeStartWidth = SidePanel.Bounds.Width;
+        e.Pointer.Capture(c);
+        e.Handled = true;
+    }
+
+    private void OnPanelGripMoved(object? sender, PointerEventArgs e)
+    {
+        if (!_panelResizing) return;
+        // 把手在面板左缘：向右拖 = 面板变窄，故取负号。
+        _vm.PanelWidth = _panelResizeStartWidth - (e.GetPosition(this).X - _panelResizeStartX);
+        e.Handled = true;
+    }
+
+    private void OnPanelGripReleased(object? sender, PointerReleasedEventArgs e)
+    {
+        if (!_panelResizing) return;
+        _panelResizing = false;
+        e.Pointer.Capture(null);
+        e.Handled = true;
+    }
+    private void OnPanelGripReleased(object? sender, PointerCaptureLostEventArgs e)
+    {
+        _panelResizing = false;
+    }
+
+    /// <summary>窗口 ≥700 时侧栏占独立列；&lt;700 时移到画布列做覆盖层，画布不再被挤窄。</summary>
+    private void ApplyResponsiveLayout(double width)
+    {
+        _vm.WindowContentWidth = width;
+        var narrow = width < 700;
+        if (_vm.IsNarrowWindow != narrow) _vm.IsNarrowWindow = narrow;
+        Grid.SetColumn(SidePanel, narrow ? 0 : 1);
+        SidePanel.SetValue(ZIndexProperty, narrow ? 8 : 0);
+        SidePanel.HorizontalAlignment = narrow
+            ? Avalonia.Layout.HorizontalAlignment.Right
+            : Avalonia.Layout.HorizontalAlignment.Stretch;
     }
 
     // ---------- 浮动工具条拖动 ----------
@@ -526,10 +582,13 @@ public partial class MainWindow : Window
 
     // ---------- 自定义标题栏：拖拽 / 窗口控制 ----------
     private void OnTitleBarPointerPressed(object? sender, PointerPressedEventArgs e)
+        => Services.TitleBarHelper.OnPointerPressed(this, sender, e);
+
+    /// <summary>双击标题栏最大化 / 还原，补齐自绘标题栏的 Win11 基线行为。</summary>
+    private void OnTitleBarDoubleTapped(object? sender, RoutedEventArgs e)
     {
-        if (e.Source is Button) return;                       // 按钮留给 Click，不触发拖动
-        var pt = e.GetCurrentPoint(this);
-        if (pt.Properties.IsLeftButtonPressed) BeginMoveDrag(e);
+        if (WindowState == WindowState.FullScreen) return;   // 全屏下交给 F / Esc
+        OnMaxRestore(sender, e);
     }
 
     private void OnMinimize(object? sender, RoutedEventArgs e)
@@ -653,9 +712,29 @@ public partial class MainWindow : Window
 
     private void OnViewModelPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
+        // 常驻 ↔ 淡出切换时同步启停空闲计时器，避免常驻模式下无意义的定时唤醒。
+        if (e.PropertyName == nameof(MainViewModel.RevealMode))
+        {
+            if (_vm.RevealMode == ToolbarRevealMode.Always)
+            {
+                _idleTimer.Stop();
+                _vm.SetFaded(false);
+            }
+            else
+            {
+                _lastInput = DateTime.Now;
+                _idleTimer.Start();
+            }
+            return;
+        }
+
         if (e.PropertyName != nameof(MainViewModel.VideoMode)) return;
         if (_vm.VideoMode)
         {
+            // 共通：进入视频做 150ms 淡入。GPU 合成路径下 VideoLayer 是 Avalonia surface，
+            // Opacity 动画生效；CPU 原生子 HWND 不参与合成，淡入不生效但也不会崩。
+            VideoLayer.Opacity = 0;
+            Dispatcher.UIThread.Post(() => VideoLayer.Opacity = 1, DispatcherPriority.Loaded);
             _vm.RuntimeStatusText = "";
             _vm.HasRuntimeStatus = false;
             _videoSyncTimer.Start();
@@ -672,7 +751,10 @@ public partial class MainWindow : Window
             _seekRecoverToken++;   // 作废还在等待的 seek 收尾
             _vm.VideoSpeedToastVisible = false;
             _speedToastTimer?.Stop();
-            // 退出视频（Esc / 返回看图）时把窗口从全屏还原，别把人锁在全屏里。
+            // Flyout 是独立 Popup，父控件 IsVisible=false 不会自动关；残留的「用系统播放器打开」
+            // 会浮在已切回的看图界面上，下一次点击就可能误触并弹出系统播放器。退出时统一关掉。
+            VideoSpeedButton.Flyout?.Hide();
+            // 退出视频（Esc）时把窗口从全屏还原，别把人锁在全屏里。
             if (WindowState == WindowState.FullScreen) WindowState = _preFullscreenState;
             CancelVideoWatchdog();
             // 必须显式停引擎：库对 Source=null 是直接 return（MediaPlayer.OpenSourceAsync
@@ -1122,7 +1204,6 @@ public partial class MainWindow : Window
         if (Math.Abs(_vm.VideoDurationSeconds - duration) > 0.01)
             _vm.VideoDurationSeconds = duration;
 
-        _vm.VideoBufferedSeconds = Player.BufferedPosition.TotalSeconds;
         _vm.VideoBuffering = Player.IsBuffering;
         _vm.VideoIsPlaying = Player.IsPlaying;
 
@@ -1332,8 +1413,22 @@ public partial class MainWindow : Window
         if (!_vm.VideoMode) return;
         if (e.Source is TextBox) return; // 百分比输入框里照常打字
 
+        // 单键快捷键必须让位给系统 / 编辑快捷键：Ctrl+C 复制、Ctrl+X 剪切、
+        // Alt+← 后退等带修饰键的组合不能被吞掉，否则用户想复制却变了速。
+        if (e.KeyModifiers != KeyModifiers.None) return;
+
         switch (e.Key)
         {
+            // 全屏时 Esc 的第一层语义是「退出全屏」，不是「退出播放」。
+            // 消费掉这次按键，让 Window.KeyBindings 的 EscapeCommand 收不到；
+            // 再按一次 Esc 才会回到看图模式。
+            case Key.Escape:
+                if (WindowState == WindowState.FullScreen)
+                {
+                    WindowState = _preFullscreenState;
+                    e.Handled = true;
+                }
+                break;
             case Key.Space: _ = ToggleVideoPlayAsync(); e.Handled = true; break;
             case Key.Left: SeekVideoTo(Player.Position - TimeSpan.FromSeconds(10)); e.Handled = true; break;
             case Key.Right: SeekVideoTo(Player.Position + TimeSpan.FromSeconds(10)); e.Handled = true; break;
@@ -1405,6 +1500,35 @@ public partial class MainWindow : Window
     private void OnVideoMenuSpeedDown(object? sender, RoutedEventArgs e) => ChangeVideoSpeed(-1);
     private void OnVideoMenuSpeedReset(object? sender, RoutedEventArgs e) => ChangeVideoSpeed(0, absolute: true);
 
+    // B2：底栏倍速按钮 —— 左键加速一档；预设走 Flyout 的绝对速率。
+    private void OnVideoSpeedButton(object? sender, RoutedEventArgs e) => ChangeVideoSpeed(+1);
+    private void OnSpeedPresetClick(object? sender, RoutedEventArgs e)
+    {
+        if (sender is not Button b) return;
+        var raw = b.Tag?.ToString();
+        if (string.IsNullOrEmpty(raw) || !double.TryParse(raw, out var target)) return;
+        SetAbsoluteVideoSpeed(target);
+    }
+
+    /// <summary>直接设到指定倍率（供预设按钮用），复用与 C/X 相同的引擎设置路径。</summary>
+    private void SetAbsoluteVideoSpeed(double target)
+    {
+        target = Math.Clamp(Math.Round(target, 1), VideoSpeedMin, VideoSpeedMax);
+        var current = _vm.VideoSpeed;
+        if (Math.Abs(target - current) < 0.001) { ShowSpeedToast(_vm.VideoSpeedText); return; }
+
+        if (!Services.VideoRateController.SetRate(Player, target))
+        {
+            App.WriteDiag("video-rate", $"预设 {target:0.0}× 设置失败：{Services.VideoRateController.LastError}");
+            ShowSpeedToast("当前后端不支持变速");
+            _vm.VideoSpeed = 1.0;
+            return;
+        }
+        _vm.VideoSpeed = target;
+        App.WriteDiag("video-rate", $"预设切到 {target:0.0}×");
+        ShowSpeedToast(_vm.VideoSpeedText);
+    }
+
     // ---------- 视频播放错误兜底：不让底层解码异常冒泡成崩溃 ----------
     private void OnVideoError(object? sender, MediaErrorEventArgs e)
     {
@@ -1436,6 +1560,16 @@ public partial class MainWindow : Window
     // ---------- 手动转系统播放器：不用等看门狗超时 ----------
     private void OnVideoOpenExternal(object? sender, RoutedEventArgs e)
     {
+        // 退出视频后 Flyout 可能残留。此时若误触这里的菜单项，
+        // 就会在回到看图模式后弹出系统播放器继续播同一个视频——这正是 12-06 复现的问题。
+        // 任何「交系统播放器」的入口都必须要求当前确实还在视频模式。
+        if (!_vm.VideoMode)
+        {
+            App.WriteDiag("video-external", "忽略手动降级：已退出视频模式");
+            return;
+        }
+
+        App.WriteDiag("video-external", "手动：用系统播放器打开");
         // 优先用用户原始路径：VideoSource 可能在临时 vlink 链接上（中文路径桥接产物），
         // 拿它开系统播放器会显示 v-xxxx.mp4 这种临时名，而且链接随后就会被清掉。
         string? path = _vm.VideoPendingPath;

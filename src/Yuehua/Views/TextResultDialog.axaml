@@ -7,6 +7,7 @@
         WindowStartupLocation="CenterOwner"
         Background="{DynamicResource YhPanel}"
         ExtendClientAreaToDecorationsHint="True"
+        ExtendClientAreaTitleBarHeightHint="34"
         WindowDecorations="BorderOnly">
 
   <Grid RowDefinitions="34,*,Auto">

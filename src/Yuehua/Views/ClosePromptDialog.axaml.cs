@@ -24,12 +24,11 @@ public partial class ClosePromptDialog : Window
             Gesture = KeyGesture.Parse("Escape"),
             Command = new RelayCommand(() => Close(CloseChoice.Cancel)),
         });
+        Opened += (_, _) => Services.UiAccessibility.ApplyNames(this);
     }
 
     private void OnTitleBarPointerPressed(object? sender, PointerPressedEventArgs e)
-    {
-        if (e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) BeginMoveDrag(e);
-    }
+        => Services.TitleBarHelper.OnPointerPressed(this, sender, e);
 
     private void OnCancel(object? sender, RoutedEventArgs e) => Close(CloseChoice.Cancel);
     private void OnDiscard(object? sender, RoutedEventArgs e) => Close(CloseChoice.Discard);

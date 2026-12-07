@@ -13,13 +13,23 @@
           <SolidColorBrush x:Key="YhPanel" Color="#FFFFFF"/>
           <SolidColorBrush x:Key="YhSurface" Color="#F2F2F5"/>
           <SolidColorBrush x:Key="YhBorder" Color="#E2E2E7"/>
-          <SolidColorBrush x:Key="YhDim" Color="#8A8A92"/>
+          <!-- 功能性输入边界（WCAG 1.4.11）：与装饰线 YhBorder 分离。
+               #8A8A92 在 Panel/Surface/Chrome 上为 3.43/3.07/3.20，全场景 ≥3:1。 -->
+          <SolidColorBrush x:Key="YhInputBorder" Color="#8A8A92"/>
+          <SolidColorBrush x:Key="YhDim" Color="#6E6E77"/>
           <SolidColorBrush x:Key="YhIcon" Color="#24242A"/>
           <SolidColorBrush x:Key="YhCanvas" Color="#E9E9ED"/>
           <!-- 玻璃层：叠在图片之上，既要看得清控件、又不能压住画面（alpha 即透明度） -->
           <SolidColorBrush x:Key="YhGlassBar" Color="#C4F7F7F9"/>
           <SolidColorBrush x:Key="YhGlassPanel" Color="#C9FFFFFF"/>
           <SolidColorBrush x:Key="YhGlassEdge" Color="#33000000"/>
+          <!-- 浮层 / 强调色：两套主题取值相同，但统一走资源，免得硬编码散落在各窗口 -->
+          <SolidColorBrush x:Key="YhToastBack" Color="#8C000000"/>
+          <SolidColorBrush x:Key="YhToastFore" Color="#FFFFFFFF"/>
+          <SolidColorBrush x:Key="YhPauseVeil" Color="#5C000000"/>
+          <SolidColorBrush x:Key="YhPauseFore" Color="#F2FFFFFF"/>
+          <SolidColorBrush x:Key="YhDangerHover" Color="#E81123"/>
+          <SolidColorBrush x:Key="YhOnAccent" Color="#FFFFFF"/>
         </ResourceDictionary>
         <!-- 深色 -->
         <ResourceDictionary x:Key="Dark">
@@ -29,12 +39,20 @@
           <SolidColorBrush x:Key="YhPanel" Color="#1D1D21"/>
           <SolidColorBrush x:Key="YhSurface" Color="#26262B"/>
           <SolidColorBrush x:Key="YhBorder" Color="#2E2E35"/>
+          <!-- 功能性输入边界：深色 3.17:1 on Surface / 3.53:1 on Panel -->
+          <SolidColorBrush x:Key="YhInputBorder" Color="#72727D"/>
           <SolidColorBrush x:Key="YhDim" Color="#8C8C96"/>
           <SolidColorBrush x:Key="YhIcon" Color="#ECECF1"/>
           <SolidColorBrush x:Key="YhCanvas" Color="#0E0E11"/>
           <SolidColorBrush x:Key="YhGlassBar" Color="#C218181B"/>
           <SolidColorBrush x:Key="YhGlassPanel" Color="#C71D1D21"/>
           <SolidColorBrush x:Key="YhGlassEdge" Color="#3DFFFFFF"/>
+          <SolidColorBrush x:Key="YhToastBack" Color="#8C000000"/>
+          <SolidColorBrush x:Key="YhToastFore" Color="#FFFFFFFF"/>
+          <SolidColorBrush x:Key="YhPauseVeil" Color="#5C000000"/>
+          <SolidColorBrush x:Key="YhPauseFore" Color="#F2FFFFFF"/>
+          <SolidColorBrush x:Key="YhDangerHover" Color="#E81123"/>
+          <SolidColorBrush x:Key="YhOnAccent" Color="#FFFFFF"/>
         </ResourceDictionary>
       </ResourceDictionary.ThemeDictionaries>
     </ResourceDictionary>
@@ -63,7 +81,7 @@
   <!-- ============ 顶栏图标按钮 ============ -->
   <Style Selector="Button.tb">
     <Setter Property="Width" Value="32"/>
-    <Setter Property="Height" Value="28"/>
+    <Setter Property="Height" Value="30"/>
     <Setter Property="Padding" Value="0"/>
     <Setter Property="CornerRadius" Value="6"/>
     <Setter Property="Background" Value="Transparent"/>
@@ -85,7 +103,7 @@
   <Style Selector="Button.tb-auto">
     <Setter Property="MinWidth" Value="32"/>
     <Setter Property="Width" Value="NaN"/>
-    <Setter Property="Height" Value="28"/>
+    <Setter Property="Height" Value="30"/>
     <Setter Property="Padding" Value="7,0"/>
     <Setter Property="CornerRadius" Value="6"/>
     <Setter Property="Background" Value="Transparent"/>
@@ -121,13 +139,13 @@
     <Setter Property="Background" Value="{DynamicResource SystemAccentColor}"/>
   </Style>
   <Style Selector="views|ToolButton:checked Path.icon">
-    <Setter Property="Stroke" Value="#FFFFFF"/>
+    <Setter Property="Stroke" Value="{DynamicResource YhOnAccent}"/>
   </Style>
 
   <!-- ============ 顶栏开关按钮（面板 / 缩略图条，用 ToggleButton）============ -->
   <Style Selector="ToggleButton.tb">
     <Setter Property="Width" Value="32"/>
-    <Setter Property="Height" Value="28"/>
+    <Setter Property="Height" Value="30"/>
     <Setter Property="Padding" Value="0"/>
     <Setter Property="CornerRadius" Value="6"/>
     <Setter Property="Background" Value="Transparent"/>
@@ -162,16 +180,16 @@
     <Setter Property="Background" Value="{DynamicResource YhHover}"/>
   </Style>
   <Style Selector="Button.win.danger:pointerover /template/ ContentPresenter">
-    <Setter Property="Background" Value="#E81123"/>
+    <Setter Property="Background" Value="{DynamicResource YhDangerHover}"/>
   </Style>
   <Style Selector="Button.win.danger:pointerover Path.icon">
-    <Setter Property="Stroke" Value="#FFFFFF"/>
+    <Setter Property="Stroke" Value="{DynamicResource YhOnAccent}"/>
   </Style>
 
   <!-- ============ 面板内小图标按钮 ============ -->
   <Style Selector="Button.mini">
-    <Setter Property="Width" Value="26"/>
-    <Setter Property="Height" Value="24"/>
+    <Setter Property="Width" Value="28"/>
+    <Setter Property="Height" Value="28"/>
     <Setter Property="Padding" Value="0"/>
     <Setter Property="CornerRadius" Value="5"/>
     <Setter Property="Background" Value="Transparent"/>
@@ -232,6 +250,14 @@
     <Setter Property="VerticalAlignment" Value="Center"/>
   </Style>
 
+  <!-- ============ 功能性输入边界（WCAG 1.4.11）============
+       与装饰线 YhBorder 分离：输入控件的边框必须可见（≥3:1）。
+       只设控件级 BorderBrush；Fluent 模板自带的 :pointerover/:focus 规则更具体，
+       会在悬停/聚焦时自动切回强调色，无需在此重复定义 /template/ 部件名。 -->
+  <Style Selector="TextBox, NumericUpDown">
+    <Setter Property="BorderBrush" Value="{DynamicResource YhInputBorder}"/>
+  </Style>
+
   <!-- ============ 侧栏 Tab（紧凑）============ -->
   <Style Selector="TabItem">
     <Setter Property="FontSize" Value="12"/>
@@ -282,14 +308,14 @@
   <!-- ============ 主操作按钮（导出）============ -->
   <Style Selector="Button.accent">
     <Setter Property="Background" Value="{DynamicResource SystemAccentColor}"/>
-    <Setter Property="Foreground" Value="#FFFFFF"/>
+    <Setter Property="Foreground" Value="{DynamicResource YhOnAccent}"/>
     <Setter Property="CornerRadius" Value="6"/>
     <Setter Property="BorderThickness" Value="0"/>
     <Setter Property="HorizontalContentAlignment" Value="Center"/>
     <Setter Property="VerticalContentAlignment" Value="Center"/>
   </Style>
   <Style Selector="Button.accent Path.icon">
-    <Setter Property="Stroke" Value="#FFFFFF"/>
+    <Setter Property="Stroke" Value="{DynamicResource YhOnAccent}"/>
   </Style>
   <Style Selector="Button.accent:pointerover /template/ ContentPresenter">
     <Setter Property="Background" Value="{DynamicResource SystemAccentColorLight1}"/>
@@ -381,5 +407,25 @@
   <Style Selector="Button.his.future TextBlock">
     <Setter Property="Foreground" Value="{DynamicResource YhDim}"/>
     <Setter Property="Opacity" Value="0.55"/>
+  </Style>
+
+  <!-- ============ 键盘焦点可见（WCAG 2.4.7）============
+       上面的自定义按钮样式把 BorderThickness 归零、背景透明，Fluent 默认的焦点环
+       很可能随之消失。这里在 :focus-visible 时把边框补回来——仅在键盘导航时出现，
+       鼠标点击不会触发伪类，不会破坏现有视觉。放最后以保证覆盖前面的 0 厚度。 -->
+  <Style Selector="Button:focus-visible">
+    <Setter Property="BorderBrush" Value="{DynamicResource SystemAccentColor}"/>
+    <Setter Property="BorderThickness" Value="1.5"/>
+  </Style>
+  <Style Selector="ToggleButton:focus-visible">
+    <Setter Property="BorderBrush" Value="{DynamicResource SystemAccentColor}"/>
+    <Setter Property="BorderThickness" Value="1.5"/>
+  </Style>
+  <!-- 键盘焦点扩展到列表项 / 标签页 / 输入控件 / 滑条：统一强调色描边。
+       这些控件都继承 TemplatedControl，具备 BorderBrush / BorderThickness；
+       仅键盘导航时出现，鼠标点击不触发，不破坏现有视觉。 -->
+  <Style Selector="ListBoxItem:focus-visible, TabItem:focus-visible, TextBox:focus-visible, ComboBox:focus-visible, Slider:focus-visible">
+    <Setter Property="BorderBrush" Value="{DynamicResource SystemAccentColor}"/>
+    <Setter Property="BorderThickness" Value="1.5"/>
   </Style>
 </Styles>
