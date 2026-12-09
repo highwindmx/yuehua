@@ -4,13 +4,15 @@
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
-    <AssemblyName>yuehua-ocr</AssemblyName>
-    <RootNamespace>Yuehua.OcrPlugin</RootNamespace>
+    <AssemblyName>yuehua-vision</AssemblyName>
+    <RootNamespace>Yuehua.VisionPlugin</RootNamespace>
+    <InvariantGlobalization>true</InvariantGlobalization>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="RapidOCRSharpOnnx" Version="1.4.0" />
-    <!-- RapidOCRSharpOnnx 只拉 Managed 包（无 native dll），必须补完整包否则 OnnxRuntime 启动即 0xC0000005 -->
+    <!-- 全部视觉任务共用一套运行时：ONNX 推理 + OpenCV 解码/预处理 + RapidOCR 文字识别 -->
     <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="1.30.0" />
+    <PackageReference Include="OpenCvSharp5" Version="5.0.0.20261107" />
     <PackageReference Include="OpenCvSharp5.runtime.win" Version="5.0.0.20261107" />
+    <PackageReference Include="RapidOCRSharpOnnx" Version="1.4.0" />
   </ItemGroup>
 </Project>

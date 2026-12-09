@@ -1,105 +1,161 @@
 # 阅画 (Yuehua)
 
-> 当前版本：**v0.0.5**（2026-12-07）
+> 当前版本：**v0.0.6**
 
-快速打开、多格式支持、可标注、可另存为特定大小的图片查看器，同时也是一款视频播放器。
+本地图片查看器与视频播放器：快速打开、多格式支持、可标注、可按指定尺寸另存为，并带本地 AI 与以图搜图能力。
 
 ## 功能特性
 
--   图片查看（NativeAOT + Avalonia + Magick.NET 技术验证骨架）；快速打开 / 文件夹导航 / 缩略图条 / 复杂标注 / 另存为多种格式（包括转为icon）/ 新旧图对比 / 本地OCR / 触发在线以图搜图
--   视频播放（NativeMedia.Avalonia，Windows 走 Media Foundation + D3D11）；播放 / 暂停、进度条 + 时间、快退快进 10s、变速（C / X，0.4×~4×）、音量 / 静音、循环、全屏
+### 图片浏览
 
-## 系统要求
+-   多格式打开：JPG / PNG / WebP / GIF / BMP / TIFF / ICO / HEIC / AVIF 及常见相机 RAW；拖入文件或文件夹、拖到桌面快捷方式打开，已有窗口直接复用
+-   文件夹导航与缩略图条：← → 翻页、点选缩略图切换；大文件夹按需后台生成缩略图，不卡前台
+-   缩放 1%~800%：滚轮、对数滑条、百分比输入框、13 档预设、Ctrl+R 适应画布 ↔ 1:1 轮换
+-   旋转 / 水平翻转 / 垂直翻转；关闭未保存的旋转时提示保存 / 放弃 / 取消
+-   打开失败单独提示，停留在原文件，不静默跳图
 
--   Windows 10 / 11 x64（起步平台）
--   .NET 10 SDK
--   Visual Studio 2022 Build Tools（勾选“使用 C++ 的桌面开发”，NativeAOT 链接所需）
+### 标注
 
-## 构建命令
+-   11 种标注：选择、矩形、椭圆、箭头、直线、文字、画笔、马赛克、模糊
+-   多图层：新建 / 删除 / 显隐 / 烙印进导出图；选中图层后新标注落到该层
+-   选中「原图」拖动 = 平移画布；选中标注层拖动 = 移动该层元素，按空白处整层平移，中键任意时候都是平移
+-   文字：画布就地输入，可拖动、双击再编辑；字体、字号、粗斜体、字距、行距、左中右对齐实时套用
+-   马赛克 / 模糊：强度可调、按区域裁切降采样，块大小随图宽自适应
+-   撤销 / 重做（Ctrl+Z / Ctrl+Y）+ 历史记录，点任意一步直接跳转，最多 60 步
+-   标注属性（线宽 / 强度 / 文字排版）在画布浮动属性条上调节，右侧面板专注图层与历史
+
+### 对比与裁剪
+
+-   新旧图对比：分割线手柄可平移、旋转任意角度，竖 / 横切换、复位、新旧互换、标注显隐
+-   裁剪 / 证件照：自由比例及身份证 26×32mm、护照 / 签证 35×45 等标准预设，另存为新文件
+
+### 以图搜图
+
+-   在线以图搜图：上传当前图到 Google Lens 或 Bing 视觉搜索，浏览器打开结果
+-   本地以图搜图：以当前图检索「当前目录」或「指定目录」（含子目录），DINOv2 特征比对，按相似度倒序
+-   结果落在底部「相似图」标签，缩略图标相似度；右键任一结果可直接「与当前图比较」
+-   索引缓存按目录存于本地，同一目录二次检索秒开；不往图片目录写任何文件
+
+### AI 与 OCR
+
+-   AI 工具：涂抹删除（画笔涂区域）、细节放大、旧照修复、自动人脸打码、自动车牌打码
+-   OCR 文字识别：RapidOCR PP-OCRv5 中英双语，结果弹窗可复制
+-   全部任务共用一个常驻插件：一条行协议连接、模型按需加载复用；支持取消与阶段提示，完成后自动进入新旧对比
+-   清单放 `tools/plugins/vision/`，设置里可查看 7 个功能模块 / 重扫；新增功能只需加协议分支，无需新建 exe
+
+### 导出与隐私
+
+-   另存为：指定像素尺寸（含 100% / 75% / 50% / 25% / 1920 宽预设、锁定宽高比）或指定文件体积（有损调质量、无损调尺寸）
+-   格式含 ICO（一组标准分辨率正方形图标写入单文件）、JPEG / PNG / WebP / BMP / TIFF；铅笔素描作为一种效果
+-   转 Base64：原始文件字节，可切换 `data:` 前缀、复制或保存
+-   查看 EXIF / GPS / 设备 / XMP 隐私信息，可另存为去元数据副本（默认保留 ICC）
+-   画布右键：复制图片 / 复制路径 / 移动至目录 / 另存为 / 裁剪 / 转 Base64 / 设为桌面背景 / 打开所在位置
+
+### 视频播放
+
+-   打开即自动判断：默认 ≤80MB 且 GPU 可用才内嵌，否则交系统播放器；可改为优先内嵌或始终外置
+-   播放 / 暂停、进度拖动定位、快退快进 10s、音量 / 静音、循环、全屏；鼠标一动控制条升起，静止 1.5 秒收起
+-   变速 0.4×~4×（C / X，右键菜单同款），音视频同步；中文路径自动桥接为 ASCII 别名，退出即清理
+
+### 界面与体验
+
+-   深浅色切换（Ctrl+D）、专注模式（F11，仅隐藏工具条 / 面板 / 浮层，标题栏与窗口控制保留）
+-   标注工具箱 / 缩略图条可固定或浮动拖动，支持空闲自动淡出；设置里可复位位置
+-   默认取主屏工作区 0.56 比例居中，打开即「纯看图」；面板与缩略图按需唤出
+-   设置即时生效，保存在 `%LOCALAPPDATA%\Yuehua\settings.json`
+
+### 系统要求
+
+Windows 10 / 11 x64。主程序 NativeAOT 自包含，无需安装 .NET；视觉插件为框架依赖发布，运行 AI / OCR / 相似图功能需本机装有 .NET 10 运行时。
+
+## 构建
 
 ```bat
 dotnet restore
 dotnet publish src/Yuehua -c Release -r win-x64 --self-contained
+dotnet publish tools/VisionPlugin -c Release -r win-x64 --self-contained false -o tools/VisionPlugin/publish
+powershell -ExecutionPolicy Bypass -File tools\fetch-models.ps1
 ```
 
-AOT 原生产物位于 `src/Yuehua/bin/Release/net10.0/win-x64/publish/`（约 22 MB 的 `Yuehua.exe` + 4 个原生依赖 DLL：`Magick.Native-Q8-x64.dll` / `libSkiaSharp.dll` / `av_libglesv2.dll` / `libHarfBuzzSharp.dll`，共约 63 MB）。
+若链接阶段报 `Platform linker not found` / `LNK1181`，改用 `tools\build-aot.ps1`。插件协议与模型树见 `tools/plugins/README.md`。
 
-> **分享给别人**：由于 Magick / Skia 原生库在 NativeAOT 单文件打包时会出现版本错乱（运行报 libSkiaSharp 版本不匹配），**单文件 exe 不可靠**。
-> 
-> 推荐做法：把整个 `publish/` 目录打包成 zip（仓库已生成 `yuehua-win-x64.zip`，约 25 MB），对方解压后双击 `Yuehua.exe` 即可，**无需安装 .NET**。
+> 原生库在单文件打包时会版本错乱，**不要把 exe 单独拷走**：请将主程序与 `tools/VisionPlugin/publish/` 各自整个目录分发。
 
-若链接阶段报 `Platform linker not found` 或 `LNK1181`（注册表探测被拦截的环境），改用一键脚本：
+### 分发目录结构
+
+分发包必须保持下面的相对结构，插件按「从 exe 向上找 tools/plugins/models」解析模型，脱离该结构会找不到模型：
+
+```text
+Yuehua/
+├── Yuehua.exe                  # 主程序（NativeAOT，可自包含）
+└── tools/
+    ├── VisionPlugin/
+    │   └── publish/            # yuehua-vision.exe 及其依赖
+    └── plugins/
+        ├── vision/plugin.json  # 插件清单
+        └── models/             # 模型树，按任务分目录
+            ├── ocr/
+            ├── inpaint/
+            ├── upscale/
+            ├── restore/
+            ├── detectfaces/
+            ├── detectplates/
+            └── embed/
+```
+
+模型文件名固定，放进对应任务目录即可被识别（插件在 `models/` 下递归按文件名查找，不依赖目录名精确匹配）：
+
+| 任务目录 | 模型文件 | 来源项目 | 下载页 |
+| --- | --- | --- | --- |
+| ocr | ch_PP-OCRv5_det_mobile.onnx | PaddleOCR PP-OCRv5 | https://github.com/PaddlePaddle/PaddleOCR |
+| ocr | ch_PP-OCRv5_rec_mobile.onnx | PaddleOCR PP-OCRv5 | https://github.com/PaddlePaddle/PaddleOCR |
+| ocr | ch_PP-LCNet_x0_25_textline_ori_cls_mobile.onnx | PaddleOCR PP-OCRv5 | https://www.modelscope.cn/models/RapidAI/RapidOCR |
+| inpaint | lama_fp32.onnx | LaMa（ONNX 转换） | https://github.com/advimman/lama |
+| upscale | realesrgan_x4plus.onnx | Real-ESRGAN（ONNX 转换） | https://github.com/xinntao/Real-ESRGAN |
+| restore | gfpgan_v1.4.onnx | GFPGAN v1.4 | https://github.com/TencentARC/GFPGAN |
+| detectfaces | yunet.onnx | OpenCV Zoo YuNet | https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet |
+| detectplates | haarcascade_russian_plate_number.xml | OpenCV Haar Cascade | https://github.com/opencv/opencv/blob/4.x/data/haarcascades/haarcascade_russian_plate_number.xml |
+| embed | dinov2_vits14.onnx | DINOv2（ONNX 转换） | https://github.com/facebookresearch/dinov2 |
+
+模型转换后的实际下载地址与字节校验值见 `tools/VisionPlugin/fetch-models.ps1`；中国大陆网络可设 `HF_ENDPOINT` 或使用脚本内置的 hf-mirror 回退。
+
+### 模型放置与自检
+
+插件按以下顺序找模型，任一命中即可，因此手动下载的模型不必严格按目录名放在某个固定位置：
+
+1. 主程序显式传入的 model 绝对路径
+2. 从 exe 向上逐级查 `tools/plugins/models/`（平铺或一层任务子目录均可）
+3. exe 同级 `models/`（便携分发：exe 与 models 放一起即可）
+4. 源码树 `tools/VisionPlugin/models/`
+
+放置后运行一次自检，直接看出每个模型是否就绪、缺失的应放到哪：
 
 ```bat
-powershell -ExecutionPolicy Bypass -File tools\build-aot.ps1
+tools\VisionPlugin\publish\yuehua-vision.exe --models
 ```
 
-快速验证 Magick.NET 在 AOT 下可运行：
+输出形如 `[ok] inpaint lama_fp32.onnx` / `[miss] restore gfpgan_v1.4.onnx`（附建议路径），末行汇总 `N 就绪 / M 缺失`，有缺失时退出码为 3。设置 →「插件」页也有「模型目录…」按钮，点开直接把下载的模型拖进去，再点「重新扫描」。
 
-```bat
-dotnet publish src/Yuehua.M0Check -c Release -r win-x64 --self-contained
-.\src\Yuehua.M0Check\bin\Release\net10.0\win-x64\publish\Yuehua.M0Check.exe
-```
-
-> **关于 Linux / macOS**：视频解码走的 `NativeMedia.Avalonia` 本身带 Linux/macOS 后端，但本项目还有三处 Win32 专有代码——`VideoRateController`（CsWin32 调 Media Foundation）、`VideoPathBridge`（kernel32 硬链接做中文路径桥接）、`MainWindow` 的光标轮询（user32 `GetCursorPos`/`GetWindowRect`）。要出跨平台包需先把这三处抽成平台服务，其中光标轮询在非 Windows 后端可以直接换成 Avalonia 的 `PointerMoved`，因为那边不是原生子窗口。当前阶段不提供 Linux/macOS 构建。
-
-## 使用说明
-
-| 操作 | 入口 |
-| --- | --- |
-| 打开图片 / 文件夹 | 顶栏左端图标，或直接把文件、文件夹拖进窗口 |
-| 拖到桌面快捷方式打开 | 把一张或多张图片（也可整个文件夹）拖到 Yuehua.exe 的桌面快捷方式上松开；已有窗口会直接显示这批图并把窗口叫到前台，不会再开第二个窗口（想强制多开：命令行加 --new-instance） |
-| 上一张 / 下一张 | ← / →，或底部状态栏正中的箭头；底部缩略图条也可点选 |
-| 缩放 / 适应窗口 / 1:1 | 滚轮；底部对数滑条覆盖 1%~800%，两侧 + / - 细调；百分比框可直接输入（150 / 150% / 1.5 均可），点右侧箭头展开 13 档预设（10%~800%）；Ctrl+R 或底部轮换按钮在「适应画布 ↔ 原始像素 1:1」之间切换 |
-| 旋转 / 翻转 | 顶栏「标注」按钮左侧的四个图标（逆时针 / 顺时针 / 水平翻转 / 垂直翻转） |
-| 视频播放 | 打开或拖入 .mp4/.mkv/.avi/.mov 等视频即进入播放模式。默认「自动」：≤80MB 且 GPU 合成可用才内嵌，否则交系统关联播放器；「设置 → 视频打开」可改为优先内嵌（≤1GB，仍需 GPU 支持）或始终系统播放器。超大文件与 GPU 不可用都会自动外置，不会把自己卡死。中文 / 非 ASCII 路径会自动桥接成 ASCII 别名（同卷硬链接 → 跨卷盘根链接 → 8.3 短名），退出即清理，介质库里的中文录屏也能内嵌 |
-| 视频画面 | 单击播放 / 暂停、双击全屏（260ms 去抖，双击不会先闪一下暂停）；暂停时画面正中显示半透明 ⏸ 水印 |
-| 视频控制 | 视频模式下底部工具条自动切换：播放 / 暂停（空格）、进度条拖动定位、快退 / 快进 10s（← / →）、音量滑条与静音（M）、循环、全屏（F）、返回看图（Esc）。鼠标在窗口内一动控制条就升起，静止 1.5 秒自动收起（全屏时也是纯画面） |
-| 视频变速 | C 加速 / X 减速，步进 0.2×，范围 0.4×~4×，画面顶部浮出当前倍速提示；右键菜单同样有加速 / 减速 / 恢复正常速度。走 IMFMediaEngine::SetPlaybackRate，高倍速下由 MF 自动抽帧，音视频保持同步 |
-| 视频右键菜单 | 画面右键：播放 / 暂停、加速、减速、恢复正常速度、退出播放 |
-| 画布右键菜单 | 复制图片 / 复制文件路径 / 移动至目录 / 另存为 / 设为桌面背景 / 打开所在位置 / 以图搜图 / OCR 文字识别 |
-| 移动至目录 | 右键菜单项（在「复制文件路径」下方）；目标目录在「设置 → 文件归档」里指定，首次使用也会弹窗选。重名自动加序号，不覆盖 |
-| OCR 文字识别 | 右键菜单项；自动调用随附 RapidOCR 插件（tools/OcrPlugin/publish/yuehua-ocr.exe，PP-OCRv5 中英双语，22MB 模型），也可在「设置 → OCR 插件」改用自己的插件（约定：图片路径唯一入参、识别文本写 stdout）。识别结果弹窗展示并可复制 |
-| 以图搜图 | 右键菜单项；上传当前图片到所选引擎并打开结果页，失败时回退引擎主页。引擎在「设置 → 搜图引擎」切换：Google Lens / Bing 视觉搜索 |
-| 点击复制路径 | 信息面板里当前图片的完整路径，点击即复制 |
-| 进入标注模式 | Ctrl+E，或顶栏铅笔开关（默认关闭，看图优先） |
-| 新旧图对比 | 顶栏「对比」按钮 → 选一张旧图进入；画布上出现一条分割线，拖中点手柄平移、拖两端手柄旋转任意角度；顶部对比工具条可竖 / 横切换（转 90°）、复位（竖直居中）、新旧互换、标注显隐；Esc 或工具条「×」退出。对比图按等比居中对齐，两图共用视图变换，缩放 / 平移 / 旋转 / 翻转时分割线与两图同步 |
-| 撤销 / 重做 | Ctrl+Z / Ctrl+Y；侧栏「标注」页还有一条历史记录，点任意一步可直接跳过去（最多 60 步） |
-| 切换当前图层 | 侧栏「标注」页点图层行；被选中的层会高亮（左侧强调竖条 + 加粗），新标注都落到该层 |
-| 另存为指定大小 | Ctrl+S，或顶栏「打开文件夹」右侧的导出图标 →「另存为」对话框；侧栏「导出」页也有入口 |
-| 打开设置 | Ctrl+,，或顶栏齿轮图标 |
-| 专注模式（隐藏工具条 / 状态栏 / 面板 / 浮动卡片） | F11；标题栏始终保留，右上角有专门的四角框「退出专注」按钮，窗口最小化 / 最大化 / 关闭按钮也一直可用 |
-| 深浅色切换 | Ctrl+D |
-| 退出标注 / 退出专注 | Esc，或 F11，或标题栏右上角「退出专注模式」按钮 |
-| 窗口大小 | 默认取主屏工作区的 0.56 比例并居中（较旧版 0.618 更紧凑）；打开即「纯看图」——侧边面板与底部缩略图条默认隐藏，需要时再点底部状态栏的对应开关唤出 |
-| 关闭保存提示 | 当图片被旋转 / 翻转且尚未保存时，点关闭会弹「是否保存」：保存（打开「另存为」导出旋转 / 翻转后的图）/ 不保存 / 取消 |
-| 大文件夹性能 | 缩略图条默认隐藏；仅当唤出缩略图条时才在后台逐张生成，前台先显示文件名占位，生成中显示「生成缩略图 n/总」进度，切换文件夹自动取消上一次未完成的生成 |
-| 底部状态栏（缩放 + 导航 + 面板 / 缩略图开关） | 固定常驻在窗口底部。中间是「缩放组（滑条 / 百分比框 / 预设 / 适应-1:1 轮换）+ 上一张 / 位置 / 下一张」，右侧是面板、缩略图开关；视频模式下中间整块换成播放控制条。旋转 / 翻转在顶栏标注按钮左侧 |
-| 侧边栏关闭 | 侧边栏右上角「×」按钮，关闭后由底部状态栏的「侧边面板」开关重新唤出 |
-| 打开失败提示 | 主动打开（拖入 / 双击 / 打开对话框）某文件却无法解码时，弹「无法打开文件」对话框并停留在原文件，不再静默跳到别的同目录图片；导航翻页（←/→）失败仅更新状态栏、不弹窗 |
-
-「另存为」对话框支持两种模式：
-
--   指定像素尺寸：直接给宽高，或点 100% / 75% / 50% / 25% / 1920 宽 快捷按钮，可锁定宽高比，实时显示缩放百分比。
--   指定文件体积：给目标 KB，有损格式（JPEG / WebP）二分搜索质量，无损格式（PNG / BMP / TIFF）二分搜索缩放尺寸。ICO 走专属分支，尺寸由「最大尺寸」决定，不受导出模式影响。
-
-导出格式下拉含 `ico`：把当前图（含标注与旋转 / 翻转）生成一组标准分辨率正方形图标，写入单个 `.ico`。ICO 格式目录项宽高仅 1 字节（0 = 256），故任一边不得超 256；每帧以 PNG 嵌入（绕开 Magick 小帧调色板透明怪象）。
-
-设置保存在 `%LOCALAPPDATA%\Yuehua\settings.json`，即时生效；专注模式（F11）只隐藏顶部工具条、底部状态栏、侧边面板与浮动卡片，**标题栏始终保留**，因此随时可以退出专注、最小化、最大化或关闭窗口。
+文件名必须与上表完全一致；从 HuggingFace 下的 ONNX 转换件原始名可能是 `model.onnx`，需改名为表中的名字。
 
 ## 目录结构
 
 ```
 Yuehua/
-├── src/Yuehua/          # 主程序（Avalonia + AOT 入口）
-├── src/Yuehua.M0Check/  # M0：Magick.NET 在 AOT 下运行时探针（无界面）
-└── tools/               # 构建 / 打包脚本
+├── src/Yuehua/          # 主程序（Avalonia + NativeAOT）
+├── src/Yuehua.M0Check/  # Magick.NET 在 AOT 下的运行时探针
+└── tools/
+    ├── build-aot.ps1        # 一键 AOT 构建
+    ├── fetch-models.ps1     # 一次下载全部 9 个模型（约 693MB）
+    ├── VisionPlugin/        # 统一视觉插件：一个进程承载 OCR / 修图 / 检测 / 相似图
+    ├── plugins/             # 插件清单（vision/ 一份 + models/ 共享模型树）
+    └── geometry-probe/      # 一次性 UI 几何探针（仅源码，非运行依赖）
 ```
+
+旧插件（AiPlugin / EmbedPlugin / OcrPlugin）与一次性探针的历史产物已移入 `archive/`，不参与构建与运行；`archive/` 已加入 `.gitignore`，由本地自行复核处置。
 
 ## 许可证
 
 本项目基于 [GNU General Public License v3.0](LICENSE) 开源，版权 © 2026 highwindmx。
-
-你可以自由使用、修改和分发本项目的代码，但任何衍生作品必须以相同的 GPL-3.0 许可证发布。 
 
 Powered by WorkBuddy

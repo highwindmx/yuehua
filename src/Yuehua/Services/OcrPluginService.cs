@@ -7,32 +7,12 @@ using System.Threading.Tasks;
 namespace Yuehua.Services;
 
 /// <summary>
-/// OCR 插件调用：主程序不内置 ONNX / OpenCv（保持 NativeAOT 干净发布），
-/// 而是启动一个独立可执行插件，约定「插件接收图片路径作为唯一参数，把识别文本写到 stdout」。
-/// 插件可以是 RapidOCR / PaddleOCR 的任意语言封装（Python 打包 exe / C# 独立进程均可）。
+/// 旧式外部 OCR 插件调用（兼容用户在设置里手动指定的第三方 exe）：
+/// 约定「接收图片路径为唯一参数，把识别文本写到 stdout」。
+/// 随项目附带的 OCR 已并入统一视觉插件，走 VisionClient 行协议；此类仅服务自定义插件。
 /// </summary>
 public static class OcrPluginService
 {
-    /// <summary>
-    /// 查找随项目附带的默认 OCR 插件（tools/OcrPlugin/publish/yuehua-ocr.exe）。
-    /// 从 exe 所在目录逐级向上找仓库根目录，兼容从源码目录直接运行与发布目录运行。
-    /// </summary>
-    public static string? FindDefaultPlugin()
-    {
-        try
-        {
-            var dir = new DirectoryInfo(AppContext.BaseDirectory);
-            while (dir != null)
-            {
-                var candidate = Path.Combine(dir.FullName, "tools", "OcrPlugin", "publish", "yuehua-ocr.exe");
-                if (File.Exists(candidate)) return candidate;
-                dir = dir.Parent;
-            }
-        }
-        catch { }
-        return null;
-    }
-
     /// <summary>调用插件识别图片，返回识别文本。抛异常表示插件未配置或运行失败。</summary>
     public static async Task<string> RecognizeAsync(string pluginPath, string imagePath)
     {

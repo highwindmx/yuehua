@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Avalonia;
@@ -35,14 +36,27 @@ public partial class MainWindow : Window
         StreamGeometry.Parse("M8.5 5.5 L18.5 5.5 L18.5 15.5 L8.5 15.5 Z M5.5 8.5 L15.5 8.5 L15.5 18.5 L5.5 18.5 Z M8.5 5.5 L8.5 8.5 M18.5 15.5 L18.5 18.5");
 
     // 画布指针交互状态
-    private enum DragMode { None, Pan, Draw, CompareLine }
+    private enum DragMode { None, Pan, Draw, CompareLine, Crop, MoveAnno }
     private DragMode _drag = DragMode.None;
     private Point _dragStartDoc;
     private Point _screenStart;
     private Point _offsetStart;
+    private bool _panStarted;                   // 平移是否已越过起手阈值（避免单击就把图挪走）
     private FreehandAnnotation? _penAnno;
+    // 元素 / 图层拖动：按「累计位移」逐帧应用，避免为每种形状各存一份原始几何
+    private List<Annotation>? _dragItems;
+    private double _dragAppliedDx, _dragAppliedDy;
+    private bool _dragIsLayer;
+    private Guid _dragCommitId;
+    // 文字就地编辑
+    private TextAnnotation? _textEditAnno;      // 正在编辑的文字（null = 新建）
+    private Point _textEditDoc;                 // 新建文字的文档落点
     // 对比分割线手柄拖动
     private CompareHandle _compareHandle = CompareHandle.None;
+    // 裁剪框拖动
+    private CropHandle _cropHandle = CropHandle.None;
+    private Rect _cropStartRect;
+    private Point _cropStartDoc;
 
     // 浮动工具条：拖动状态
     private Border? _dragCard;
@@ -109,10 +123,34 @@ public partial class MainWindow : Window
             RoutingStrategies.Tunnel, handledEventsToo: true);
         this.AddHandler(KeyDownEvent, (_, _) => _lastInput = DateTime.Now,
             RoutingStrategies.Tunnel, handledEventsToo: true);
+        // 文字编辑框打开时，Esc 先关编辑框，不要触发 VM 的 Escape（会误退出标注模式）
+        this.AddHandler(KeyDownEvent, (_, e) =>
+        {
+            if (TextEditorCard?.IsVisible == true && e.Key == Key.Escape)
+            {
+                CloseTextEditor();
+                e.Handled = true;
+            }
+        }, RoutingStrategies.Tunnel, handledEventsToo: true);
+        // 编辑框开了 AcceptsReturn，TextBox 类处理会先把 Enter 当换行吃掉；
+        // 因此在这里的隧道阶段拦截：Enter 提交，Shift+Enter 放行给 TextBox 换行。
+        this.AddHandler(KeyDownEvent, (_, e) =>
+        {
+            if (TextEditorCard?.IsVisible != true || e.Key != Key.Return) return;
+            if (!ReferenceEquals(e.Source, TextEditorBox)) return;
+            if (e.KeyModifiers.HasFlag(KeyModifiers.Shift)) return;
+            e.Handled = true;
+            CommitTextEditor();
+        }, RoutingStrategies.Tunnel, handledEventsToo: true);
         _idleTimer.Tick += OnIdleTick;
         // 常驻模式没有淡出逻辑，没必要让计时器每 220ms 空转一次。
         if (_vm.RevealMode != ToolbarRevealMode.Always) _idleTimer.Start();
-        Closed += (_, _) => _idleTimer.Stop();
+        Closed += (_, _) =>
+        {
+            _idleTimer.Stop();
+            _similarCts?.Cancel();
+            VisionClient.Instance.Dispose();
+        };
 
         // 拖拽打开
         DragDrop.SetAllowDrop(this, true);
@@ -123,7 +161,17 @@ public partial class MainWindow : Window
         _vm.PropertyChanged += (_, e) =>
         {
             if (e.PropertyName is nameof(MainViewModel.Layers) or nameof(MainViewModel.CurrentLayerId))
+            {
                 Dispatcher.UIThread.Post(SyncLayerSelection, DispatcherPriority.Background);
+                // 撤销 / 重做 / 删图层后，原先选中的标注可能已不存在：清掉虚线框，避免画在幽灵对象上
+                if (ImageView.SelectedAnnotation is { } sel &&
+                    !_vm.Layers.Any(l => l.Items.Contains(sel)))
+                    ImageView.SelectedAnnotation = null;
+            }
+            else if (e.PropertyName is nameof(MainViewModel.CurrentDisplay))
+            {
+                ImageView.SelectedAnnotation = null;
+            }
         };
         SyncLayerSelection();
 
@@ -305,6 +353,40 @@ public partial class MainWindow : Window
             : Avalonia.Layout.HorizontalAlignment.Stretch;
     }
 
+    // ---------- 标注属性条：右键工具显隐，贴到该工具右侧 ----------
+    private void OnToolPointerPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (sender is not ToolButton btn) return;
+        // 只截右键；左键仍走 Button.Command 切工具
+        if (!e.GetCurrentPoint(btn).Properties.IsRightButtonPressed) return;
+        e.Handled = true;
+
+        var tool = btn.Tool;
+
+        // 右键 = 切换工具 + 显隐属性条；同一工具再次右键收起
+        if (_vm.PropertyBarVisible && _vm.PropertyBarTool == tool)
+        {
+            _vm.PropertyBarVisible = false;
+            return;
+        }
+
+        _vm.SelectToolCommand.Execute(tool);
+        _vm.PropertyBarTool = tool;
+
+        // 按按钮在 Overlay 中的位置定位：优先右侧，空间不够翻到左侧
+        var mat = btn.TransformToVisual(Overlay);
+        if (mat is { } m)
+        {
+            var p = m.Transform(new Point(0, 0));
+            const double barWidth = 244; // 内容 216 + 内边距
+            var left = p.X + btn.Bounds.Width + 8;
+            if (left + barWidth > Overlay.Bounds.Width)
+                left = p.X - barWidth - 8;
+            _vm.PropertyBarMargin = new Thickness(Math.Max(4, left), Math.Max(4, p.Y - 6), 0, 0);
+        }
+        _vm.PropertyBarVisible = true;
+    }
+
     // ---------- 浮动工具条拖动 ----------
     private void OnGripPressed(object? sender, PointerPressedEventArgs e)
     {
@@ -450,6 +532,351 @@ public partial class MainWindow : Window
 
     private async void OnContextSaveAs(object? sender, RoutedEventArgs e) => await ExportAsync();
 
+    // ---------- 裁剪 / 证件照 ----------
+    private void OnContextCrop(object? sender, RoutedEventArgs e)
+        => _vm.CropActive = !_vm.CropActive;
+
+    private void OnCropCancelClick(object? sender, RoutedEventArgs e) => _vm.CropActive = false;
+
+    private async void OnCropApplyClick(object? sender, RoutedEventArgs e)
+    {
+        if (!_vm.CropActive || _vm.Current == null) return;
+        var (w, h) = _vm.GetCropOutputSize();
+        if (w < 1 || h < 1)
+        {
+            await new MessageDialog("裁剪区域无效", _vm.FileName, "请先在画布上拖出一个有效的裁剪区域。").ShowDialog(this);
+            return;
+        }
+
+        var preset = _vm.SelectedCropPreset;
+        var format = _vm.ExportFormat == "ico" ? "jpeg" : _vm.ExportFormat;
+        var def = Path.GetFileNameWithoutExtension(_vm.FileName) + "_" + (preset?.FileTag ?? "crop") + "." + format;
+
+        IStorageFolder? start = null;
+        if (!string.IsNullOrEmpty(_vm.FolderPath) && Directory.Exists(_vm.FolderPath))
+        {
+            try { start = await StorageProvider.TryGetFolderFromPathAsync(_vm.FolderPath); }
+            catch { start = null; }
+        }
+
+        var file = await StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
+        {
+            Title = "裁剪并另存为",
+            SuggestedFileName = def,
+            DefaultExtension = "." + format,
+            SuggestedStartLocation = start,
+            FileTypeChoices = new[]
+            {
+                new FilePickerFileType(format.ToUpper()) { Patterns = new[] { "*." + format } },
+            },
+        });
+        if (file == null) return;
+
+        try
+        {
+            await _vm.ExportCropAsync(file.Path.LocalPath, w, h, format, preset?.Dpi ?? 0);
+        }
+        catch (Exception ex)
+        {
+            await new MessageDialog("裁剪导出失败", _vm.FileName, ex.Message).ShowDialog(this);
+        }
+    }
+
+    // ---------- Base64 / 隐私信息 ----------
+    private async void OnContextBase64(object? sender, RoutedEventArgs e)
+    {
+        if (_vm.Current == null) return;
+        await new Base64Dialog(_vm.FullPath).ShowDialog(this);
+    }
+
+    private async void OnPanelMetadataClick(object? sender, RoutedEventArgs e)
+    {
+        var loaded = _vm.Current;
+        if (loaded == null) return;
+        await new MetadataDialog(loaded, _vm.FullPath).ShowDialog(this);
+    }
+
+    // ---------- AI 插件工具 ----------
+    private async void OnPanelUpscaleClick(object? sender, RoutedEventArgs e)
+        => await RunImagePluginAsync(PluginTask.Upscale, "_upscaled");
+
+    private async void OnPanelRestoreClick(object? sender, RoutedEventArgs e)
+        => await RunImagePluginAsync(PluginTask.Restore, "_restored");
+
+    private async void OnPanelInpaintClick(object? sender, RoutedEventArgs e)
+        => await BeginInpaintAsync();
+
+    /// <summary>涂抹待命：直接切到画笔（在画布上涂），确认后才执行插件。</summary>
+    private Task BeginInpaintAsync()
+    {
+        var loaded = _vm.Current;
+        if (loaded == null) return Task.CompletedTask;
+        if (_vm.InpaintPending) return Task.CompletedTask;
+        if (_vm.PluginBusy) return Task.CompletedTask;
+
+        // 对比模式下先退出，避免与标注模式抢画布
+        if (_vm.CompareActive) _vm.ExitCompareCommand.Execute(null);
+
+        // 提前校验插件，避免用户涂完才发现没装
+        if (_vm.FindPlugin(PluginTask.Inpaint) == null)
+        {
+            _ = new MessageDialog("涂抹删除插件未安装", "涂抹删除需要外部插件",
+                "请在 tools/plugins/ 下新建插件目录，放入 plugin.json 与可执行程序（tasks 包含 \"inpaint\"）。" +
+                "插件从 stdin 读取 JSON 请求（含 input / output / mask），把修复结果写到 output 指定的文件。")
+                .ShowDialog(this);
+            return Task.CompletedTask;
+        }
+
+        _vm.AnnotateMode = true;
+        _vm.BeginInpaintPending();
+        return Task.CompletedTask;
+    }
+
+    /// <summary>横幅「开始 AI 删除」：确认涂抹完成，真正执行 inpainting。</summary>
+    private async void OnInpaintConfirmClick(object? sender, RoutedEventArgs e)
+    {
+        _vm.CancelInpaintPending();
+        await RunInpaintAsync();
+    }
+
+    private void OnInpaintCancelClick(object? sender, RoutedEventArgs e) => _vm.CancelInpaintPending();
+
+    private async void OnPanelFaceMaskClick(object? sender, RoutedEventArgs e)
+        => await AutoMaskAsync(PluginTask.DetectFaces, "人脸");
+
+    private async void OnPanelPlateMaskClick(object? sender, RoutedEventArgs e)
+        => await AutoMaskAsync(PluginTask.DetectPlates, "车牌");
+
+    /// <summary>检测任务：插件把框写到临时 JSON，主程序批量加马赛克标注。</summary>
+    private async Task AutoMaskAsync(PluginTask task, string label)
+    {
+        if (_vm.Current == null || _vm.PluginBusy) return;
+
+        var plugin = _vm.FindPlugin(task);
+        if (plugin == null)
+        {
+            await new MessageDialog($"{label}检测插件未安装", $"自动{label}打码需要 AI 插件",
+                "需要统一视觉插件（tools/plugins/vision/）。模型用 tools/fetch-models.ps1 下载后，到设置页重新扫描插件。")
+                .ShowDialog(this);
+            return;
+        }
+
+        var jsonPath = Path.Combine(Path.GetTempPath(), $"yuehua_{label}_{Guid.NewGuid():N}.json");
+        _vm.BeginPlugin($"正在检测{label}…（可点取消）");
+        try
+        {
+            var result = await PluginManager.RunImageTaskAsync(plugin, task, _vm.FullPath, jsonPath,
+                cancellationToken: _vm.PluginToken);
+            if (!result.Ok)
+            {
+                _vm.StatusText = $"{label}检测失败：{result.Message}";
+                await new MessageDialog($"{label}检测失败", _vm.FileName, result.Message).ShowDialog(this);
+                return;
+            }
+
+            var boxes = new List<(double, double, double, double)>();
+            using (var doc = JsonDocument.Parse(await File.ReadAllTextAsync(jsonPath)))
+            {
+                if (doc.RootElement.TryGetProperty("boxes", out var arr) && arr.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var b in arr.EnumerateArray())
+                    {
+                        var x = Num(b, "x");
+                        var y = Num(b, "y");
+                        var w = Num(b, "w");
+                        var h = Num(b, "h");
+                        if (w > 0 && h > 0) boxes.Add((x, y, w, h));
+                    }
+                }
+            }
+
+            var count = _vm.AddAutoMasks(boxes, label);
+            _vm.StatusText = count > 0
+                ? $"已添加 {count} 处{label}马赛克（标注页可继续调整）"
+                : $"未检测到{label}";
+        }
+        catch (Exception ex)
+        {
+            _vm.StatusText = $"{label}检测失败：{ex.Message}";
+            await new MessageDialog($"{label}检测失败", _vm.FileName, ex.Message).ShowDialog(this);
+        }
+        finally
+        {
+            _vm.EndPlugin();
+            try { File.Delete(jsonPath); } catch { }
+        }
+    }
+
+    private static double Num(JsonElement obj, string name)
+        => obj.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number ? v.GetDouble() : 0;
+
+    /// <summary>涂抹删除：用可见图层里的画笔笔画生成蒙版，交给 inpainting 插件。</summary>
+    private async Task RunInpaintAsync()
+    {
+        var loaded = _vm.Current;
+        if (loaded == null) return;
+        if (_vm.PluginBusy) return;
+
+        var hasStrokes = _vm.Layers.Any(l => l.Visible) &&
+                         _vm.Layers.Where(l => l.Visible)
+                             .SelectMany(l => l.Items)
+                             .OfType<FreehandAnnotation>()
+                             .Any(p => p.Points.Count > 1);
+        if (!hasStrokes)
+        {
+            await new MessageDialog("还没有涂抹区域", "先用画笔涂出要删除的物体",
+                "已进入标注模式的画笔工具：把要删除的物体涂满，再点画布上方「开始 AI 删除」。")
+                .ShowDialog(this);
+            return;
+        }
+
+        var plugin = _vm.FindPlugin(PluginTask.Inpaint);
+        if (plugin == null)
+        {
+            await new MessageDialog("涂抹删除插件未安装", "涂抹删除需要外部插件",
+                "请在 tools/plugins/ 下新建插件目录，放入 plugin.json 与可执行程序（tasks 包含 \"inpaint\"）。" +
+                "插件从 stdin 读取 JSON 请求（含 input / output / mask），把修复结果写到 output 指定的文件。")
+                .ShowDialog(this);
+            return;
+        }
+
+        var def = Path.GetFileNameWithoutExtension(_vm.FileName) + "_inpaint.png";
+        var file = await StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
+        {
+            Title = "涂抹删除 — 另存为",
+            SuggestedFileName = def,
+            DefaultExtension = ".png",
+            FileTypeChoices = new[]
+            {
+                new FilePickerFileType("PNG") { Patterns = new[] { "*.png" } },
+                new FilePickerFileType("JPEG") { Patterns = new[] { "*.jpg", "*.jpeg" } },
+            },
+        });
+        if (file == null) return;
+
+        var outPath = file.Path.LocalPath;
+        var maskPath = Path.Combine(Path.GetTempPath(), $"yuehua_mask_{Guid.NewGuid():N}.png");
+        // 处理前的原图位图与文件名：成功后用于「结果 ↔ 原图」对比
+        var originalBitmap = _vm.CurrentDisplay;
+        var originalName = _vm.FileName;
+        var canceled = false;
+        _vm.BeginPlugin("正在生成蒙版…");
+        try
+        {
+            var mask = await Task.Run(() => MaskService.CreateFreehandMask(loaded, _vm.Layers, maskPath));
+            if (mask == null)
+            {
+                _vm.StatusText = "没有可用的画笔笔画";
+                return;
+            }
+
+            _vm.SetPluginStage("正在执行 AI 涂抹删除…（可点取消）");
+            var result = await PluginManager.RunImageTaskAsync(
+                plugin, PluginTask.Inpaint, _vm.FullPath, outPath, maskPath,
+                cancellationToken: _vm.PluginToken);
+            if (!result.Ok)
+            {
+                canceled = _vm.PluginToken.IsCancellationRequested;
+                _vm.StatusText = canceled ? "已取消涂抹删除" : $"涂抹删除失败：{result.Message}";
+                if (!canceled)
+                    await new MessageDialog("涂抹删除失败", originalName, result.Message).ShowDialog(this);
+                return;
+            }
+
+            _vm.SetPluginStage("已完成，正在打开结果对比…");
+            _vm.StatusText = $"已生成：{Path.GetFileName(outPath)}";
+            if (originalBitmap != null)
+                await _vm.OpenResultAndCompareAsync(outPath, originalBitmap, originalName);
+        }
+        catch (OperationCanceledException)
+        {
+            canceled = true;
+            _vm.StatusText = "已取消涂抹删除";
+        }
+        catch (Exception ex)
+        {
+            _vm.StatusText = $"涂抹删除失败：{ex.Message}";
+            await new MessageDialog("涂抹删除失败", originalName, ex.Message).ShowDialog(this);
+        }
+        finally
+        {
+            _vm.EndPlugin();
+            try { File.Delete(maskPath); } catch { }
+        }
+    }
+
+    /// <summary>整图 AI 任务（细节放大 / 旧照修复）：选输出路径，插件写文件。</summary>
+    private async Task RunImagePluginAsync(PluginTask task, string suffix)
+    {
+        var loaded = _vm.Current;
+        if (loaded == null) return;
+
+        var taskName = PluginManifest.TaskName(task);
+        var plugin = _vm.FindPlugin(task);
+        if (plugin == null)
+        {
+            await new MessageDialog($"{taskName}插件未安装", $"{taskName}需要外部插件",
+                "请在 tools/plugins/ 下新建插件目录，放入 plugin.json 与可执行程序（tasks 里包含 \"" +
+                task.ToString().ToLowerInvariant() +
+                "\"）。插件从 stdin 读取 JSON 请求，把结果写到 output 指定的文件；放好后到「设置 → 图片 → 外部插件」点「重新扫描插件」。")
+                .ShowDialog(this);
+            return;
+        }
+
+        var def = Path.GetFileNameWithoutExtension(_vm.FileName) + suffix + ".png";
+        var file = await StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
+        {
+            Title = $"{PluginManifest.TaskName(task)} — 另存为",
+            SuggestedFileName = def,
+            DefaultExtension = ".png",
+            FileTypeChoices = new[]
+            {
+                new FilePickerFileType("PNG") { Patterns = new[] { "*.png" } },
+                new FilePickerFileType("JPEG") { Patterns = new[] { "*.jpg", "*.jpeg" } },
+                new FilePickerFileType("WebP") { Patterns = new[] { "*.webp" } },
+            },
+        });
+        if (file == null) return;
+
+        var outPath = file.Path.LocalPath;
+        var originalBitmap = _vm.CurrentDisplay;
+        var originalName = _vm.FileName;
+        var canceled = false;
+        _vm.BeginPlugin($"正在执行{taskName}…（可点取消）");
+        try
+        {
+            var result = await PluginManager.RunImageTaskAsync(plugin, task, _vm.FullPath, outPath,
+                cancellationToken: _vm.PluginToken);
+            if (!result.Ok)
+            {
+                canceled = _vm.PluginToken.IsCancellationRequested;
+                _vm.StatusText = canceled ? $"已取消{taskName}" : $"{taskName}失败：{result.Message}";
+                if (!canceled)
+                    await new MessageDialog($"{taskName}失败", originalName, result.Message).ShowDialog(this);
+                return;
+            }
+
+            _vm.SetPluginStage("已完成，正在打开结果对比…");
+            _vm.StatusText = $"已生成：{Path.GetFileName(outPath)}";
+            if (originalBitmap != null)
+                await _vm.OpenResultAndCompareAsync(outPath, originalBitmap, originalName);
+        }
+        catch (OperationCanceledException)
+        {
+            canceled = true;
+            _vm.StatusText = $"已取消{taskName}";
+        }
+        catch (Exception ex)
+        {
+            _vm.StatusText = $"{taskName}失败：{ex.Message}";
+            await new MessageDialog($"{taskName}失败", originalName, ex.Message).ShowDialog(this);
+        }
+        finally
+        {
+            _vm.EndPlugin();
+        }
+    }
+
     private void OnContextSetWallpaper(object? sender, RoutedEventArgs e)
     {
         var path = _vm.FullPath;
@@ -483,27 +910,24 @@ public partial class MainWindow : Window
         }
     }
 
-    private async void OnContextOcr(object? sender, RoutedEventArgs e)
+    private async void OnPanelOcrClick(object? sender, RoutedEventArgs e)
     {
         var path = _vm.FullPath;
         if (string.IsNullOrEmpty(path)) return;
-        var plugin = _vm.Settings.OcrPluginPath;
-        if (string.IsNullOrWhiteSpace(plugin) || !File.Exists(plugin))
+
+        var plugin = _vm.FindPlugin(PluginTask.Ocr);
+        if (plugin == null)
         {
-            // 自动发现随项目附带的 RapidOCR 插件，省去手动配置。
-            plugin = OcrPluginService.FindDefaultPlugin();
-            if (plugin == null)
-            {
-                await new MessageDialog("文字识别需要独立插件", "OCR 插件未配置",
-                    "未找到内置的 RapidOCR 插件。请在「设置 → OCR 插件」选择一个可执行程序（约定：接收图片路径为唯一参数，把识别文字输出到 stdout）。").ShowDialog(this);
-                return;
-            }
+            await new MessageDialog("文字识别需要独立插件", "OCR 插件未配置",
+                "未找到可用的 OCR 插件。需要统一视觉插件（tools/plugins/vision/）及其模型；运行 tools\\fetch-models.ps1 下载模型后，到设置页重新扫描。")
+                .ShowDialog(this);
+            return;
         }
 
         try
         {
             _vm.StatusText = "正在识别文字…";
-            var text = await OcrPluginService.RecognizeAsync(plugin, path);
+            var text = await PluginManager.RunOcrAsync(plugin, path);
             await new TextResultDialog($"文字识别 — {Path.GetFileName(path)}",
                 string.IsNullOrWhiteSpace(text) ? "（未识别到文字）" : text).ShowDialog(this);
             _vm.StatusText = $"识别完成：{Path.GetFileName(path)}";
@@ -515,7 +939,7 @@ public partial class MainWindow : Window
         }
     }
 
-    private async void OnContextImageSearch(object? sender, RoutedEventArgs e)
+    private async void OnPanelImageSearchClick(object? sender, RoutedEventArgs e)
     {
         var path = _vm.FullPath;
         if (string.IsNullOrEmpty(path)) return;
@@ -638,16 +1062,6 @@ public partial class MainWindow : Window
             await _vm.ShowImageAsync(lb.SelectedIndex);
     }
 
-    // ---------- 预设色 ----------
-    private void OnPresetColor(object? sender, RoutedEventArgs e)
-    {
-        if (sender is Button b && b.Tag is string c)
-        {
-            _vm.CurrentColor = c;
-            ColorChip.Flyout?.Hide();
-        }
-    }
-
     // ---------- 导出（另存为）----------
     private async void OnExportClick(object? sender, RoutedEventArgs e) => await ExportAsync();
 
@@ -656,6 +1070,136 @@ public partial class MainWindow : Window
     {
         if (_vm.CurrentDisplay == null) return;
         await new ExportDialog(_vm).ShowDialog(this);
+    }
+
+    // ---------- 本地相似图检索（DINOv2 插件）----------
+    private EmbedSearchService? _embed;
+    private CancellationTokenSource? _similarCts;
+
+    private void OnFolderTabClick(object? sender, RoutedEventArgs e) => _vm.SelectFolderTab();
+
+    private void OnSimilarTabClick(object? sender, RoutedEventArgs e) => _vm.SelectSimilarTab();
+
+    private async void OnSimilarSelectionChanged(object? sender, SelectionChangedEventArgs e)
+    {
+        if (sender is ListBox lb && lb.SelectedItem is SimilarItem item)
+            await _vm.OpenSimilarAsync(item);
+    }
+
+    /// <summary>相似图右键「与当前图比较」：当前图保持主图，右键的相似图作对比图进入对比。</summary>
+    private async void OnSimilarCompareClick(object? sender, RoutedEventArgs e)
+    {
+        if (sender is not MenuItem mi || mi.CommandParameter is not SimilarItem item) return;
+        if (!File.Exists(item.Path)) return;
+        try
+        {
+            // 对比图只用于屏幕显示，与顶栏对比一致走缩略图级解码上限（2600）
+            var bmp = await Task.Run(() => ImageLoader.LoadThumbnail(item.Path, 2600));
+            _vm.EnterCompare(bmp, item.Name);
+        }
+        catch (Exception ex)
+        {
+            await new MessageDialog("无法打开对比图", item.Name, ex.Message).ShowDialog(this);
+        }
+    }
+
+    private async void OnSimilarCurrentFolderClick(object? sender, RoutedEventArgs e)
+        => await RunSimilarAsync(_vm.FolderPath);
+
+    private async void OnContextSimilar(object? sender, RoutedEventArgs e)
+        => await RunSimilarAsync(_vm.FolderPath);
+
+    private async void OnSimilarPickFolderClick(object? sender, RoutedEventArgs e)
+    {
+        var folders = await this.StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
+        {
+            Title = "选择要检索的文件夹（含子文件夹）",
+            AllowMultiple = false,
+        });
+        var fo = folders.FirstOrDefault();
+        if (fo != null) await RunSimilarAsync(fo.Path.LocalPath);
+    }
+
+    /// <summary>
+    /// 以当前图为查询图，在 folder（含子文件夹）内按相似度倒序取回结果。
+    /// 索引缓存按目录存，第二次起是毫秒级；取消旧任务后再发起（连点按钮不会叠加）。
+    /// </summary>
+    private async Task RunSimilarAsync(string? folder)
+    {
+        if (_vm.SimilarBusy) return;
+        if (_vm.CurrentDisplay == null || string.IsNullOrEmpty(_vm.FullPath))
+        {
+            _vm.FailSimilarSearch("先打开一张图片");
+            return;
+        }
+        if (string.IsNullOrEmpty(folder) || !Directory.Exists(folder))
+        {
+            _vm.FailSimilarSearch("当前图片不在可扫描的文件夹里，请用「指定目录以图搜图…」");
+            return;
+        }
+
+        _embed ??= EmbedSearchService.Create();
+        if (_embed == null)
+        {
+            _vm.FailSimilarSearch("相似图插件或模型未就绪");
+            await new MessageDialog("本地以图搜图未就绪", "需要统一视觉插件 + DINOv2 模型",
+                @"1) 构建插件：
+   dotnet publish tools\VisionPlugin -c Release -r win-x64 --self-contained false -o publish
+2) 下载模型：
+   powershell -ExecutionPolicy Bypass -File tools\fetch-models.ps1").ShowDialog(this);
+            return;
+        }
+
+        _similarCts?.Cancel();
+        _similarCts?.Dispose();
+        _similarCts = new CancellationTokenSource();
+        var ct = _similarCts.Token;
+
+        _vm.BeginSimilarSearch(_vm.FullPath);
+        var progress = new Progress<EmbedProgress>(p => _vm.ReportSimilarProgress(p));
+        try
+        {
+            var result = await _embed.SearchAsync(
+                _vm.FullPath, folder, recursive: true, EmbedSearchService.MaxResults, progress, ct);
+            if (ct.IsCancellationRequested) return;
+            _vm.CompleteSimilarSearch(result, folder);
+        }
+        catch (OperationCanceledException)
+        {
+            _vm.FailSimilarSearch("已取消相似图检索");
+        }
+        catch (Exception ex)
+        {
+            _vm.FailSimilarSearch("相似图检索失败：" + ex.Message);
+        }
+    }
+
+    // ---------- 调色盘：HEX 输入 ----------
+    private void OnColorHexKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Return || sender is not TextBox box) return;
+        CommitColorHex(box);
+        e.Handled = true;
+    }
+
+    private void OnColorHexLostFocus(object? sender, RoutedEventArgs e)
+    {
+        if (sender is TextBox box) CommitColorHex(box);
+    }
+
+    /// <summary>应用 HEX 文本并规范化显示（#RGB 自动补全；非法输入回滚到当前颜色）。</summary>
+    private void CommitColorHex(TextBox box)
+    {
+        var ok = _vm.TryApplyColorHex(box.Text);
+        box.Text = _vm.CurrentColorHex;
+        if (!ok) _vm.StatusText = "颜色格式不正确，已还原为当前颜色";
+    }
+
+    private void OnBaseImageRowClick(object? sender, RoutedEventArgs e)
+    {
+        _vm.SelectBaseImage();
+        ImageView.SelectedAnnotation = null;
+        _vm.StatusText = "拖动目标：原图（拖动 = 平移画布）";
     }
 
     // ---------- 图层选中：把当前图层指向选中的层，新标注落入该层 ----------
@@ -1622,20 +2166,64 @@ public partial class MainWindow : Window
             _vm.OpenPaths(list);
     }
 
-    // ---------- 画布指针交互：创建/平移标注 ----------
+    // ---------- 画布指针交互：创建标注 / 平移画布 / 移动元素 ----------
     private Point ToDoc(Point screen)
     {
         try { return ImageView.GetDisplayMatrix().Invert().Transform(screen); }
         catch { return screen; }
     }
 
+    /// <summary>起手平移：只记起点，等越过阈值才真正改偏移（单击绝不挪图）。</summary>
+    private void BeginPan(Point screen)
+    {
+        _drag = DragMode.Pan;
+        _panStarted = false;
+        _screenStart = screen;
+        _offsetStart = new Point(_vm.OffsetX, _vm.OffsetY);
+    }
+
+    /// <summary>开始拖动一组标注（单个元素 = 1 个；整层 = 该层全部）。</summary>
+    private void BeginAnnotationDrag(IReadOnlyList<Annotation> items, Point doc, bool isLayer)
+    {
+        _dragItems = items.ToList();
+        _dragStartDoc = doc;
+        _dragAppliedDx = 0;
+        _dragAppliedDy = 0;
+        _dragIsLayer = isLayer;
+        _dragCommitId = _dragItems[0].Id;
+        _drag = DragMode.MoveAnno;
+    }
+
     private void OnCanvasPointerPressed(object? sender, PointerPressedEventArgs e)
     {
         if (_vm.CurrentDisplay == null) return;
         var screen = e.GetPosition(ImageView);
+        var props = e.GetCurrentPoint(ImageView).Properties;
 
-        // 对比模式：优先命中分割线手柄（中点平移 / 两端旋转），不吃掉则维持看图交互
-        if (_vm.CompareActive)
+        // ★ 只有左键 / 中键按下才进入拖拽状态。以前没做这层判断：右键弹菜单、
+        //   或按钮已经松开却漏了 Released 时，拖动状态会残留，鼠标一动图就跟着漂。
+        if (props.IsRightButtonPressed || (!props.IsLeftButtonPressed && !props.IsMiddleButtonPressed))
+            return;
+
+        // 裁剪模式：命中手柄 / 框内拖动 / 框外重新拉框；优先于标注与对比
+        if (_vm.CropActive)
+        {
+            if (!props.IsLeftButtonPressed) return;
+            var ch = ImageView.HitTestCrop(screen);
+            if (ch != CropHandle.None)
+            {
+                _cropHandle = ch;
+                _cropStartRect = _vm.CropRect;
+                _cropStartDoc = ToDoc(screen);
+                _drag = DragMode.Crop;
+                e.Pointer.Capture(ImageView);
+                e.Handled = true;
+            }
+            return;   // 裁剪模式下画布不接受其它操作
+        }
+
+        // 对比模式：优先命中分割线手柄（中点平移 / 两端旋转）
+        if (_vm.CompareActive && props.IsLeftButtonPressed)
         {
             _compareHandle = ImageView.HitTestCompareHandle(screen);
             if (_compareHandle != CompareHandle.None)
@@ -1649,11 +2237,60 @@ public partial class MainWindow : Window
 
         var doc = ToDoc(screen);
 
+        // 中键：任何模式下都是平移画布（看图软件的通用手势，也是最不容易误触的一个）
+        if (props.IsMiddleButtonPressed)
+        {
+            BeginPan(screen);
+            e.Pointer.Capture(ImageView);
+            e.Handled = true;
+            return;
+        }
+
+        // 文字工具：点一下就地弹出输入框，回车 / 确定才生成标注
+        if (_vm.CurrentTool == ToolType.Text)
+        {
+            OpenTextEditor(screen, doc, null);
+            e.Handled = true;
+            return;
+        }
+
         if (_vm.CurrentTool == ToolType.Select)
         {
-            _drag = DragMode.Pan;
-            _screenStart = screen;
-            _offsetStart = new Point(_vm.OffsetX, _vm.OffsetY);
+            // 「原图」被选中，或根本不在标注模式（纯看图）→ 拖动平移画布
+            if (_vm.BaseImageSelected || !_vm.AnnotateMode)
+            {
+                BeginPan(screen);
+                ImageView.SelectedAnnotation = null;
+            }
+            else
+            {
+                // 标注层被选中 → 拖动该层元素：先找指针下的标注（跨层也能抓到，抓到后自动切层）
+                var hit = ImageView.HitTestAnnotation(screen);
+                if (hit != null)
+                {
+                    var layer = _vm.Layers.FirstOrDefault(l => l.Items.Contains(hit));
+                    if (layer != null && layer.Id != _vm.CurrentLayerId) _vm.SelectLayer(layer.Id);
+
+                    _vm.SelectedTextId = hit as TextAnnotation is { } t ? t.Id : null;
+                    ImageView.SelectedAnnotation = hit;
+                    BeginAnnotationDrag(new[] { hit }, doc, isLayer: false);
+                }
+                else
+                {
+                    // 空白处 → 整层一起移动；空层就不响应（绝不再回落成平移）
+                    var current = _vm.Layers.FirstOrDefault(l => l.Id == _vm.CurrentLayerId);
+                    var items = current?.Items;
+                    ImageView.SelectedAnnotation = null;
+                    _vm.SelectedTextId = null;
+                    if (items is { Count: > 0 })
+                        BeginAnnotationDrag(items, doc, isLayer: true);
+                    else
+                    {
+                        e.Handled = true;
+                        return;
+                    }
+                }
+            }
         }
         else if (_vm.CurrentTool == ToolType.Pen)
         {
@@ -1674,8 +2311,23 @@ public partial class MainWindow : Window
 
     private void OnCanvasPointerMoved(object? sender, PointerEventArgs e)
     {
-        if (_drag == DragMode.None) return;
         var screen = e.GetPosition(ImageView);
+
+        // 画笔光标：悬停就显示落点范围，且随 StrokeWidth 绑定实时变化（无需按下鼠标）。
+        var showPen = _vm.AnnotateMode && _vm.CurrentTool == ToolType.Pen
+                      && !_vm.CropActive && !_vm.CompareActive && _vm.CurrentDisplay != null;
+        ImageView.PenCursorPos = showPen ? ToDoc(screen) : null;
+        ImageView.PenCursorVisible = showPen;
+
+        if (_drag == DragMode.None) return;
+
+        // 兜底：按钮已经松开了还没收到 Released（弹窗抢焦点等）——直接收尾，别让图继续跟手。
+        var props = e.GetCurrentPoint(ImageView).Properties;
+        if (!props.IsLeftButtonPressed && !props.IsMiddleButtonPressed)
+        {
+            FinishDrag(e.Pointer);
+            return;
+        }
 
         if (_drag == DragMode.CompareLine)
         {
@@ -1683,10 +2335,41 @@ public partial class MainWindow : Window
             _vm.CompareAngle = angle;
             _vm.CompareOffset = offset;
         }
+        else if (_drag == DragMode.Crop)
+        {
+            var doc = ToDoc(screen);
+            var size = ImageView.Source?.Size ?? default;
+            _vm.CropRect = ImageView.UpdateCropRect(
+                _cropStartRect, _cropStartDoc, doc, _cropHandle, _vm.CropAspect, size);
+        }
         else if (_drag == DragMode.Pan)
         {
-            _vm.OffsetX = _offsetStart.X + (screen.X - _screenStart.X);
-            _vm.OffsetY = _offsetStart.Y + (screen.Y - _screenStart.Y);
+            var dx = screen.X - _screenStart.X;
+            var dy = screen.Y - _screenStart.Y;
+            // 3px 起手阈值：单击（手抖 1~2px）不再把图片挪走
+            if (!_panStarted && Math.Abs(dx) + Math.Abs(dy) < 3)
+            {
+                e.Handled = true;
+                return;
+            }
+            _panStarted = true;
+            _vm.OffsetX = _offsetStart.X + dx;
+            _vm.OffsetY = _offsetStart.Y + dy;
+        }
+        else if (_drag == DragMode.MoveAnno && _dragItems is { Count: > 0 })
+        {
+            var doc = ToDoc(screen);
+            var totalX = doc.X - _dragStartDoc.X;
+            var totalY = doc.Y - _dragStartDoc.Y;
+            var stepX = totalX - _dragAppliedDx;
+            var stepY = totalY - _dragAppliedDy;
+            if (Math.Abs(stepX) > 0.01 || Math.Abs(stepY) > 0.01)
+            {
+                foreach (var a in _dragItems) a.Translate(stepX, stepY);
+                _dragAppliedDx = totalX;
+                _dragAppliedDy = totalY;
+                ImageView.InvalidateVisual();
+            }
         }
         else if (_drag == DragMode.Draw)
         {
@@ -1706,15 +2389,140 @@ public partial class MainWindow : Window
 
     private void OnCanvasPointerReleased(object? sender, PointerReleasedEventArgs e)
     {
+        FinishDrag(e.Pointer);
+        e.Handled = true;
+    }
+
+    /// <summary>收尾：提交完成的标注 / 记一步「移动」历史，然后清空拖拽状态并释放捕获。</summary>
+    private void FinishDrag(IPointer? pointer = null)
+    {
         if (_drag == DragMode.Draw && _vm.InProgress != null)
             _vm.AddAnnotation(_vm.InProgress);
+        else if (_drag == DragMode.MoveAnno && _dragItems is { Count: > 0 } &&
+                 (Math.Abs(_dragAppliedDx) > 0.5 || Math.Abs(_dragAppliedDy) > 0.5))
+        {
+            _vm.CommitAnnotationEdit(_dragCommitId, _dragIsLayer ? "移动图层" : "移动标注");
+            _vm.StatusText = _dragIsLayer
+                ? $"图层已移动 ({_dragAppliedDx:0}, {_dragAppliedDy:0})"
+                : $"标注已移动 ({_dragAppliedDx:0}, {_dragAppliedDy:0})";
+        }
 
         _vm.InProgress = null;
         _penAnno = null;
+        _dragItems = null;
+        _dragAppliedDx = 0;
+        _dragAppliedDy = 0;
         _compareHandle = CompareHandle.None;
+        _cropHandle = CropHandle.None;
         _drag = DragMode.None;
-        e.Pointer.Capture(null);
-        e.Handled = true;
+        pointer?.Capture(null);
+    }
+
+    private void OnCanvasPointerLeave(object? sender, PointerEventArgs e)
+    {
+        ImageView.PenCursorVisible = false;
+        ImageView.PenCursorPos = null;
+    }
+
+    /// <summary>指针捕获丢失（窗口失焦 / 弹窗 / 拖到窗口外）：放弃本次拖拽，不留「粘住的图」。</summary>
+    private void OnCanvasCaptureLost(object? sender, PointerCaptureLostEventArgs e)
+    {
+        if (_drag == DragMode.None) return;
+        _vm.InProgress = null;
+        _penAnno = null;
+        _dragItems = null;
+        _compareHandle = CompareHandle.None;
+        _cropHandle = CropHandle.None;
+        _drag = DragMode.None;
+    }
+
+    // ---------- 文字标注：就地编辑框 ----------
+
+    /// <summary>
+    /// 在点击处浮出文字输入框。existing 为 null = 新建，否则为编辑已有文字。
+    /// 位置取「点击点相对 Overlay 的坐标」，让输入框紧贴落点。
+    /// </summary>
+    private void OpenTextEditor(Point screenOnImageView, Point doc, TextAnnotation? existing)
+    {
+        _textEditAnno = existing;
+        _textEditDoc = doc;
+        TextEditorBox.Text = existing?.Text ?? _vm.CurrentText;
+        // 输入框字号跟随实际字号（截到可读范围），让输入时就能感受大小
+        TextEditorBox.FontSize = Math.Clamp(existing?.FontSize ?? _vm.TextFontSize, 11, 40);
+
+        // 把 ImageView 内的屏幕点换算到 Overlay 坐标系（两者可能因 CanvasMargin 有偏移）
+        var overlayPoint = ImageView.TranslatePoint(screenOnImageView, Overlay) ?? screenOnImageView;
+        var left = Math.Clamp(overlayPoint.X + 6, 0, Math.Max(0, Overlay.Bounds.Width - 220));
+        var top = Math.Clamp(overlayPoint.Y + 6, 0, Math.Max(0, Overlay.Bounds.Height - 150));
+        TextEditorCard.Margin = new Thickness(left, top, 0, 0);
+        TextEditorCard.IsVisible = true;
+        _vm.StatusText = existing == null
+            ? "输入文字后回车确定 · 之后可用「选择」工具拖动或双击再编辑"
+            : "编辑文字：回车确定，Esc 取消";
+
+        TextEditorBox.Focus();
+        TextEditorBox.SelectAll();
+    }
+
+    private void OnTextEditorConfirm(object? sender, RoutedEventArgs e) => CommitTextEditor();
+
+    private void OnTextEditorCancel(object? sender, RoutedEventArgs e) => CloseTextEditor();
+
+    // ---------- 文字对齐（多行才有视觉差异）----------
+    private void OnTextAlignLeftClick(object? sender, RoutedEventArgs e)
+        => _vm.TextAlign = TextAlignment.Left;
+
+    private void OnTextAlignCenterClick(object? sender, RoutedEventArgs e)
+        => _vm.TextAlign = TextAlignment.Center;
+
+    private void OnTextAlignRightClick(object? sender, RoutedEventArgs e)
+        => _vm.TextAlign = TextAlignment.Right;
+    private void CommitTextEditor()
+    {
+        if (!TextEditorCard.IsVisible) return;
+        var text = (TextEditorBox.Text ?? "").Trim();
+        if (string.IsNullOrEmpty(text))
+        {
+            CloseTextEditor();
+            return;
+        }
+
+        if (_textEditAnno != null)
+        {
+            if (_textEditAnno.Text != text)
+            {
+                _textEditAnno.Text = text;
+                _vm.CommitAnnotationEdit(_textEditAnno.Id, "编辑文字");
+                ImageView.InvalidateVisual();
+            }
+        }
+        else
+        {
+            var a = new TextAnnotation
+            {
+                X = _textEditDoc.X,
+                Y = _textEditDoc.Y,
+                Text = text,
+                // 字号不再由线宽推导：用右侧「文字」卡片里的字号
+                FontSize = Math.Max(6, _vm.TextFontSize),
+                FontFamilyName = _vm.TextFontFamily,
+                Bold = _vm.TextBold,
+                Italic = _vm.TextItalic,
+                LetterSpacing = _vm.TextLetterSpacing,
+                LineHeightScale = _vm.TextLineHeightScale,
+                Align = _vm.TextAlign,
+                Color = _vm.CurrentColor,
+                LayerId = _vm.CurrentLayerId,
+            };
+            _vm.AddAnnotation(a);
+        }
+        CloseTextEditor();
+    }
+
+    private void CloseTextEditor()
+    {
+        TextEditorCard.IsVisible = false;
+        _textEditAnno = null;
     }
 
     // ---------- 滚轮缩放：以指针位置为锚点，保持指针下的像素不动 ----------

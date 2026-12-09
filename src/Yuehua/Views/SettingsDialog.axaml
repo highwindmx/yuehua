@@ -1,6 +1,7 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:vm="clr-namespace:Yuehua.ViewModels"
+        xmlns:models="clr-namespace:Yuehua.Models"
         x:Class="Yuehua.Views.SettingsDialog"
         x:DataType="vm:MainViewModel"
         Title="设置"
@@ -30,10 +31,10 @@
       </Grid>
     </Border>
 
-    <!-- ============ 五页：常规 / 图片 / 视频 / 快捷键 / 关于 ============ -->
+    <!-- ============ 六页：常规 / 图片 / 视频 / 插件 / 快捷键 / 关于 ============ -->
     <TabControl Grid.Row="1" Margin="0,4,0,0" Padding="0">
       <TabControl.Styles>
-        <!-- 五个页签挤在 386px 宽的窗口里，收紧内边距；与主窗口侧栏紧凑 Tab 保持区分 -->
+        <!-- 六个页签挤在 386px 宽的窗口里，收紧内边距；与主窗口侧栏紧凑 Tab 保持区分 -->
         <Style Selector="TabItem">
           <Setter Property="FontSize" Value="12.5"/>
           <Setter Property="Padding" Value="11,8"/>
@@ -58,10 +59,8 @@
                     <ComboBoxItem Content="深色"/>
                   </ComboBox>
                 </Grid>
-                <CheckBox Content="减少动画（浮层淡入淡出即时完成）" IsChecked="{Binding ReduceMotion}" FontSize="11.5"
-                          ToolTip.Tip="开启后工具条浮层的淡入淡出瞬间完成，适合对动画敏感的场景"/>
-                <TextBlock Text="默认深色，也可用 Ctrl+D 随时切换；减少动画只影响浮层淡入淡出，不影响看图与播放。"
-                           Classes="dim" FontSize="11.5" TextWrapping="Wrap" Opacity="0.85"/>
+                <CheckBox Content="减少动画" IsChecked="{Binding ReduceMotion}" FontSize="11.5"
+                          ToolTip.Tip="浮层淡入淡出即时完成"/>
               </StackPanel>
             </Border>
 
@@ -87,10 +86,8 @@
                                Classes="dim" VerticalAlignment="Center"/>
                   </Grid>
                 </Grid>
-                <TextBlock Text="浮动：圆角 + 阴影浮在画面之上，可用条上的手柄拖动位置；取消勾选则贴回边缘固定。空闲自动淡出只在标注工具箱与缩略图条上生效（顶栏已并入标题栏，不参与隐藏）。"
-                           Classes="dim" FontSize="11.5" TextWrapping="Wrap" Opacity="0.85"/>
-                <Button Height="30" HorizontalAlignment="Stretch" Content="复位工具条位置"
-                        Click="OnResetPositions" ToolTip.Tip="浮动位置恢复默认（工具箱左中 / 缩略图贴底）"/>
+                <Button Height="30" HorizontalAlignment="Stretch" Content="复位位置"
+                        Click="OnResetPositions" ToolTip.Tip="浮动工具条恢复默认位置"/>
               </StackPanel>
             </Border>
 
@@ -98,7 +95,7 @@
         </ScrollViewer>
       </TabItem>
 
-      <!-- ===== 图片：归档 / 搜图 / OCR ===== -->
+      <!-- ===== 图片：归档 / 搜图（OCR 已由统一插件提供，见「插件」页）===== -->
       <TabItem Header="图片">
         <ScrollViewer Padding="14,12" HorizontalScrollBarVisibility="Disabled">
           <StackPanel Spacing="10" Margin="0,0,6,0">
@@ -106,7 +103,7 @@
             <Border Classes="card">
               <StackPanel Spacing="7">
                 <TextBlock Text="归档目录" FontWeight="SemiBold" FontSize="12.5"/>
-                <TextBlock Text="右键画布的「移动至目录」会把当前图片移动到这里；目标重名时自动加序号，不覆盖。"
+                <TextBlock Text="画布右键「移动至目录」的目标；重名自动加序号。"
                            Classes="dim" FontSize="11.5" TextWrapping="Wrap" Opacity="0.85"/>
                 <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
                   <TextBlock Grid.Column="0" Text="{Binding ArchiveFolder}" Classes="dim" FontSize="11.5"
@@ -128,24 +125,6 @@
                     <ComboBoxItem Content="Google Lens"/>
                     <ComboBoxItem Content="Bing 视觉搜索"/>
                   </ComboBox>
-                </Grid>
-              </StackPanel>
-            </Border>
-
-            <Border Classes="card">
-              <StackPanel Spacing="7">
-                <TextBlock Text="文字识别" FontWeight="SemiBold" FontSize="12.5"/>
-                <TextBlock Text="文字识别通过独立插件完成，主程序不内置模型。插件约定：接收图片路径为唯一参数，把识别文本写到标准输出（stdout）。"
-                           Classes="dim" FontSize="11.5" TextWrapping="Wrap" Opacity="0.85"/>
-                <Grid ColumnDefinitions="76,*" ColumnSpacing="6">
-                  <TextBlock Grid.Column="0" Classes="label" Text="OCR 插件" VerticalAlignment="Center"/>
-                  <Grid Grid.Column="1" ColumnDefinitions="*,56" ColumnSpacing="6">
-                    <TextBlock Grid.Column="0" Text="{Binding OcrPluginPath}" Classes="dim" FontSize="11.5"
-                               VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
-                               ToolTip.Tip="{Binding OcrPluginPath}"/>
-                    <Button Grid.Column="1" Classes="mini" Height="26" Content="选择…"
-                            Click="OnPickOcrPlugin" ToolTip.Tip="选择 OCR 插件可执行程序"/>
-                  </Grid>
                 </Grid>
               </StackPanel>
             </Border>
@@ -181,8 +160,50 @@
                     <ComboBoxItem Content="流畅（≤960×540@24）"/>
                   </ComboBox>
                 </Grid>
-                <TextBlock Text="内嵌播放依赖 D3D11 共享纹理合成：GPU 不可用（软件渲染 / 远程桌面 / 驱动不支持 keyed-mutex）时会自动改用系统播放器，不会硬撑。>1GB 一律外置。播放质量决定解码与合成分辨率，4K 录屏建议用高清或更低。"
+                <TextBlock Text="GPU 不可用时自动改用系统播放器；超过 1GB 一律外置。"
                            Classes="dim" FontSize="11.5" TextWrapping="Wrap" Opacity="0.85"/>
+              </StackPanel>
+            </Border>
+
+          </StackPanel>
+        </ScrollViewer>
+      </TabItem>
+
+      <!-- ===== 插件：按功能模块拆分（任务 + 模型）===== -->
+      <TabItem Header="插件">
+        <ScrollViewer Padding="14,12" HorizontalScrollBarVisibility="Disabled">
+          <StackPanel Spacing="10" Margin="0,0,6,0">
+
+            <Border Classes="card">
+              <StackPanel Spacing="7">
+                <TextBlock Text="功能模块" FontWeight="SemiBold" FontSize="12.5"/>
+                <ItemsControl ItemsSource="{Binding PluginModules}">
+                  <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="models:PluginModule">
+                      <Border Padding="0,5" BorderThickness="0,0,0,1"
+                              BorderBrush="{DynamicResource YhBorder}">
+                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
+                          <StackPanel Grid.Column="0" Spacing="2">
+                            <TextBlock Text="{Binding Name}" FontSize="11.5"/>
+                            <TextBlock Text="{Binding DetailText}" Classes="dim" FontSize="10"
+                                       TextTrimming="CharacterEllipsis"
+                                       ToolTip.Tip="{Binding ModelPath}"/>
+                          </StackPanel>
+                          <TextBlock Grid.Column="1" Text="{Binding StatusText}" Classes="dim"
+                                     FontSize="11" VerticalAlignment="Center"/>
+                        </Grid>
+                      </Border>
+                    </DataTemplate>
+                  </ItemsControl.ItemTemplate>
+                </ItemsControl>
+                <Grid ColumnDefinitions="*,*" ColumnSpacing="6">
+                  <Button Grid.Column="0" Height="28" HorizontalAlignment="Stretch" Content="重新扫描"
+                          Click="OnRescanPlugins" ToolTip.Tip="重新扫描插件与模型"/>
+                  <Button Grid.Column="1" Height="28" HorizontalAlignment="Stretch" Content="模型目录…"
+                          Click="OnOpenModelsFolder" ToolTip.Tip="打开共享模型目录，把下载的模型拖进去"/>
+                </Grid>
+                <TextBlock Text="{Binding PluginStatusText}" Classes="dim" FontSize="10.5"
+                           TextWrapping="Wrap" Opacity="0.85" ToolTip.Tip="{Binding PluginStatusTip}"/>
               </StackPanel>
             </Border>
 
@@ -249,7 +270,7 @@
             <Border Classes="card">
               <StackPanel Spacing="6">
                 <TextBlock Text="简介" FontWeight="SemiBold" FontSize="12.5"/>
-                <TextBlock Text="一款本地图片查看与视频播放工具：多格式打开、文件夹导航、缩略图条、标注与对比，另存为多种尺寸与格式（含 ICO）；视频支持播放暂停、进度定位、变速、音量与全屏。"
+                <TextBlock Text="本地看图与视频播放：多格式打开、标注对比、按尺寸导出（含 ICO）；视频支持变速、音量与全屏。"
                            Classes="dim" FontSize="11.5" TextWrapping="Wrap" Opacity="0.9"/>
               </StackPanel>
             </Border>
@@ -290,8 +311,8 @@
     <Border Grid.Row="2" Background="{DynamicResource YhChrome}"
             BorderThickness="0,1,0,0" BorderBrush="{DynamicResource YhBorder}" Padding="14,10">
       <Grid ColumnDefinitions="*,Auto">
-        <TextBlock Grid.Column="0" Text="设置即时生效，保存在 %LOCALAPPDATA%\Yuehua\settings.json"
-                   Classes="dim" FontSize="11.5" VerticalAlignment="Center" TextWrapping="Wrap" Opacity="0.8"/>
+        <TextBlock Grid.Column="0" Text="设置即时生效"
+                   Classes="dim" FontSize="11.5" VerticalAlignment="Center" Opacity="0.8"/>
         <Button Grid.Column="1" Classes="accent" Height="30" MinWidth="86" Click="OnCloseClick"
                 IsDefault="True" IsCancel="True">
           <TextBlock Text="完成" FontSize="11.5" VerticalAlignment="Center"/>

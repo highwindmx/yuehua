@@ -1,0 +1,9 @@
+{
+  "id": "vision",
+  "name": "阅画视觉插件（OCR / 修图 / 检测 / 相似图）",
+  "version": "2.0",
+  "description": "全部本地视觉任务共用一个常驻进程与一条行协议连接：文字识别、涂抹删除、细节放大、旧照修复、人脸车牌检测、以图搜图。模型通过 tools/fetch-models.ps1 下载，按功能放在 tools/plugins/models/ 下。",
+  "tasks": ["ocr", "inpaint", "upscale", "restore", "detectfaces", "detectplates", "embed"],
+  "executable": "../../VisionPlugin/publish/yuehua-vision.exe",
+  "protocol": "json"
+}

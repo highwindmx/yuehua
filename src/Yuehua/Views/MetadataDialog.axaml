@@ -1,0 +1,90 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:services="clr-namespace:Yuehua.Services"
+        x:Class="Yuehua.Views.MetadataDialog"
+        Title="隐私信息"
+        Width="640" Height="560"
+        MinWidth="440" MinHeight="320"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource YhPanel}"
+        ExtendClientAreaToDecorationsHint="True"
+        ExtendClientAreaTitleBarHeightHint="34"
+        WindowDecorations="BorderOnly">
+
+  <Grid RowDefinitions="34,*,Auto">
+    <Border Grid.Row="0" Background="{DynamicResource YhGlassBar}"
+            BorderThickness="0,0,0,1" BorderBrush="{DynamicResource YhGlassEdge}"
+            PointerPressed="OnTitleBarPointerPressed">
+      <Grid ColumnDefinitions="Auto,*,Auto" Margin="13,0,0,0">
+        <Path Grid.Column="0" Classes="icon" Width="15" Height="15"
+              Data="{StaticResource ic_privacy}" VerticalAlignment="Center"/>
+        <TextBlock Grid.Column="1" Text="隐私信息" FontWeight="SemiBold" FontSize="12.5"
+                   VerticalAlignment="Center" Margin="9,0,0,0"/>
+        <Button Grid.Column="2" Classes="win" Click="OnCloseClick" ToolTip.Tip="关闭">
+          <Path Classes="icon win" Data="{StaticResource ic_close}"/>
+        </Button>
+      </Grid>
+    </Border>
+
+    <ScrollViewer Grid.Row="1" Padding="14,12">
+      <StackPanel Spacing="10">
+        <Border Classes="card">
+          <StackPanel Spacing="4">
+            <TextBlock x:Name="FileText" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+            <TextBlock x:Name="SummaryText" FontSize="12" TextWrapping="Wrap"/>
+            <TextBlock Text="以下信息来自图片文件内部的 EXIF / XMP / IPTC 等元数据；清除会另存为副本，不会改动原文件。文件系统的创建 / 修改时间不在图片内容里，无法随图片一起清除。"
+                       Classes="dim" FontSize="11" TextWrapping="Wrap" Opacity="0.85"/>
+          </StackPanel>
+        </Border>
+
+        <StackPanel x:Name="SensitiveSection" Spacing="4">
+          <TextBlock x:Name="SensitiveHeader" Text="可识别信息" FontWeight="SemiBold" FontSize="12"/>
+          <Border Classes="card" Padding="8,5">
+            <ItemsControl x:Name="SensitiveList">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="services:MetadataItem">
+                  <Grid ColumnDefinitions="150,*" ColumnSpacing="8" Margin="0,2">
+                    <TextBlock Grid.Column="0" Text="{Binding Key}" Classes="dim" FontSize="11.5"
+                               TextTrimming="CharacterEllipsis"/>
+                    <TextBlock Grid.Column="1" Text="{Binding Value}" FontSize="11.5" TextWrapping="Wrap"/>
+                  </Grid>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </Border>
+        </StackPanel>
+
+        <StackPanel x:Name="OtherSection" Spacing="4">
+          <TextBlock Text="其他元数据" FontWeight="SemiBold" FontSize="12"/>
+          <Border Classes="card" Padding="8,5">
+            <ItemsControl x:Name="OtherList">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="services:MetadataItem">
+                  <Grid ColumnDefinitions="150,*" ColumnSpacing="8" Margin="0,2">
+                    <TextBlock Grid.Column="0" Text="{Binding Key}" Classes="dim" FontSize="11.5"
+                               TextTrimming="CharacterEllipsis"/>
+                    <TextBlock Grid.Column="1" Text="{Binding Value}" FontSize="11.5" TextWrapping="Wrap"/>
+                  </Grid>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </Border>
+        </StackPanel>
+      </StackPanel>
+    </ScrollViewer>
+
+    <Border Grid.Row="2" Padding="14,8" Background="{DynamicResource YhChrome}"
+            BorderThickness="0,1,0,0" BorderBrush="{DynamicResource YhBorder}">
+      <StackPanel Spacing="8">
+        <TextBlock x:Name="StatusText" Classes="dim" FontSize="11.5" TextWrapping="Wrap"/>
+        <Grid ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="8">
+          <CheckBox Grid.Column="0" x:Name="KeepIccCheck" Content="保留 ICC 色彩配置（推荐）"
+                    IsChecked="True" FontSize="11.5" VerticalAlignment="Center"/>
+          <Button Grid.Column="1" Classes="mini" Content="复制全部" Height="26" Click="OnCopyClick"/>
+          <Button Grid.Column="2" Classes="mini" Content="去元数据另存为…" Height="26" Click="OnStripClick"/>
+          <Button Grid.Column="3" Classes="accent" Content="关闭" Height="26" Width="70" Click="OnCloseClick"/>
+        </Grid>
+      </StackPanel>
+    </Border>
+  </Grid>
+</Window>

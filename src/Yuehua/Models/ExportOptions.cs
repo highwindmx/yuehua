@@ -18,6 +18,13 @@ public enum InterpolationFilter
     Lanczos,
 }
 
+/// <summary>导出前的本地图像效果（不依赖 AI 模型）。</summary>
+public enum ExportEffect
+{
+    None,
+    PencilSketch,
+}
+
 /// <summary>ICO 背景：透明=真·透明（等比居中贴到透明正方形画布）；白/黑/自定义=铺满正方形并把
 /// 透明区域压平到该底色（不再是意外黑底）。</summary>
 public enum IcoBackgroundMode
@@ -50,6 +57,12 @@ public class ExportOptions
     public bool BakeAnnotations { get; set; } = true;
     /// <summary>裁剪区域（文档坐标）；为 null 表示整图。</summary>
     public Rect? CropRect { get; set; }
+
+    /// <summary>写入文件的 DPI（证件照标准 300）；0 表示不显式设置，沿用 Magick 默认。</summary>
+    public int Dpi { get; set; }
+
+    /// <summary>导出前应用的本地效果；None 表示原图直出。</summary>
+    public ExportEffect Effect { get; set; }
 
     /// <summary>导出时烘焙的视图旋转角度（度，90 的倍数）；0 表示不旋转。关闭保存提示用。</summary>
     public int Rotation { get; set; }

@@ -26,6 +26,7 @@ namespace Yuehua.Services;
 [JsonSerializable(typeof(List<DPoint>))]
 [JsonSerializable(typeof(MosaicAnnotation))]
 [JsonSerializable(typeof(BlurAnnotation))]
+[JsonSerializable(typeof(PluginRequest))]
 internal sealed partial class JsonContext : JsonSerializerContext
 {
 }

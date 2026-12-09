@@ -135,12 +135,25 @@
         </Grid>
 
         <Grid ColumnDefinitions="66,*" ColumnSpacing="6" IsVisible="{Binding IsRasterFormat}">
+          <TextBlock Grid.Column="0" Classes="label" Text="效果"/>
+          <ComboBox Grid.Column="1" SelectedIndex="{Binding ExportEffectIndex}"
+                    HorizontalAlignment="Stretch" FontSize="11.5"
+                    ToolTip.Tip="铅笔素描为本地滤镜，不依赖 AI 插件">
+            <ComboBoxItem Content="原图（无效果）"/>
+            <ComboBoxItem Content="铅笔素描"/>
+          </ComboBox>
+        </Grid>
+
+        <Grid ColumnDefinitions="66,*" ColumnSpacing="6" IsVisible="{Binding IsRasterFormat}">
           <TextBlock Grid.Column="0" Classes="label" Text="插值"/>
           <ComboBox Grid.Column="1" ItemsSource="{Binding InterpolationFilterOptions}"
                     SelectedItem="{Binding ExportFilterEnum}" HorizontalAlignment="Stretch" FontSize="11.5"/>
         </Grid>
 
         <CheckBox Content="把标注烙进导出图" IsChecked="{Binding ExportBake}" FontSize="11.5"/>
+        <TextBlock Text="当前画布存在裁剪区域：导出将按裁剪后的尺寸写出，尺寸 / 体积设置会被裁剪结果覆盖。"
+                   Classes="dim" FontSize="11.5" TextWrapping="Wrap" Opacity="0.9"
+                   IsVisible="{Binding HasCrop}"/>
       </StackPanel>
     </ScrollViewer>
 

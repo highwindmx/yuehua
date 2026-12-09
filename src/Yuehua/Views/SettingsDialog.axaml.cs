@@ -1,3 +1,5 @@
+using System;
+using System.IO;
 using System.Linq;
 using Avalonia.Controls;
 using Avalonia.Input;
@@ -55,17 +57,26 @@ public partial class SettingsDialog : Window
         _vm.RefreshArchiveFolder();
     }
 
-    private async void OnPickOcrPlugin(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
+    private void OnRescanPlugins(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
+        => _vm.RefreshPlugins();
+
+    /// <summary>打开模型树目录（不存在则创建），用户下载的模型可直接拖进去。</summary>
+    private void OnOpenModelsFolder(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
     {
-        var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+        var root = PluginManager.FindModelsRoot()
+                   ?? Path.Combine(AppContext.BaseDirectory, "tools", "plugins", "models");
+        try
         {
-            Title = "选择 OCR 插件可执行程序",
-            AllowMultiple = false,
-        });
-        var f = files.FirstOrDefault();
-        if (f == null) return;
-        _vm.Settings.OcrPluginPath = f.Path.LocalPath;
-        SettingsService.Save(_vm.Settings);
-        _vm.RefreshOcrPluginPath();
+            Directory.CreateDirectory(root);
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = root,
+                UseShellExecute = true,
+            });
+        }
+        catch (Exception ex)
+        {
+            _vm.StatusText = "打开模型目录失败：" + ex.Message;
+        }
     }
 }

@@ -14,6 +14,9 @@ namespace Yuehua.Views;
 /// <summary>对比分割线手柄：中点平移、两端旋转。</summary>
 public enum CompareHandle { None, Middle, RotateA, RotateB }
 
+/// <summary>裁剪框手柄：New = 在框外按下，重新拉一个框。</summary>
+public enum CropHandle { None, New, Move, N, S, E, W, NE, NW, SE, SW }
+
 /// <summary>
 /// 图片画布：渲染「底图 + 各标注层 + 进行中的标注」，并把视图变换（缩放/平移/旋转/翻转）应用于坐标。
 /// 所有几何以「文档坐标」（显示位图像素空间）存储，由本控件统一映射到屏幕坐标。
@@ -81,6 +84,34 @@ public class ImageView : Control
     public static readonly StyledProperty<bool> ShowCompareAnnotationsProperty =
         AvaloniaProperty.Register<ImageView, bool>(nameof(ShowCompareAnnotations), true);
 
+    // ---------- 裁剪 ----------
+    public static readonly StyledProperty<bool> CropActiveProperty =
+        AvaloniaProperty.Register<ImageView, bool>(nameof(CropActive));
+
+    /// <summary>裁剪框（文档坐标）。</summary>
+    public static readonly StyledProperty<Rect> CropRectProperty =
+        AvaloniaProperty.Register<ImageView, Rect>(nameof(CropRect));
+
+    /// <summary>裁剪宽高比（宽 / 高）；0 = 自由。</summary>
+    public static readonly StyledProperty<double> CropAspectProperty =
+        AvaloniaProperty.Register<ImageView, double>(nameof(CropAspect));
+
+    // ---------- 画笔光标预览：起笔前就能看到落点范围，且随粗细滑条实时变化 ----------
+    public static readonly StyledProperty<bool> PenCursorVisibleProperty =
+        AvaloniaProperty.Register<ImageView, bool>(nameof(PenCursorVisible));
+
+    /// <summary>画笔落点（文档坐标）；null = 不在画布上。</summary>
+    public static readonly StyledProperty<Point?> PenCursorPosProperty =
+        AvaloniaProperty.Register<ImageView, Point?>(nameof(PenCursorPos));
+
+    /// <summary>当前画笔粗细（文档像素），由 VM 的 StrokeWidth 绑定，改滑条立即重绘预览圈。</summary>
+    /// <summary>当前被选中（可拖动）的标注：画一圈虚线框，给出「拖的是谁」的即时反馈。</summary>
+    public static readonly StyledProperty<Annotation?> SelectedAnnotationProperty =
+        AvaloniaProperty.Register<ImageView, Annotation?>(nameof(SelectedAnnotation));
+
+    public static readonly StyledProperty<double> PenCursorStrokeWidthProperty =
+        AvaloniaProperty.Register<ImageView, double>(nameof(PenCursorStrokeWidth), 3.0);
+
     public Bitmap? Source { get => GetValue(SourceProperty); set => SetValue(SourceProperty, value); }
     public IEnumerable<AnnotationLayer>? Layers { get => GetValue(LayersProperty); set => SetValue(LayersProperty, value); }
     public Annotation? InProgress { get => GetValue(InProgressProperty); set => SetValue(InProgressProperty, value); }
@@ -100,6 +131,15 @@ public class ImageView : Control
     public double CompareOffset { get => GetValue(CompareOffsetProperty); set => SetValue(CompareOffsetProperty, value); }
     public bool CompareFlip { get => GetValue(CompareFlipProperty); set => SetValue(CompareFlipProperty, value); }
     public bool ShowCompareAnnotations { get => GetValue(ShowCompareAnnotationsProperty); set => SetValue(ShowCompareAnnotationsProperty, value); }
+
+    public bool CropActive { get => GetValue(CropActiveProperty); set => SetValue(CropActiveProperty, value); }
+    public Rect CropRect { get => GetValue(CropRectProperty); set => SetValue(CropRectProperty, value); }
+    public double CropAspect { get => GetValue(CropAspectProperty); set => SetValue(CropAspectProperty, value); }
+
+    public Annotation? SelectedAnnotation { get => GetValue(SelectedAnnotationProperty); set => SetValue(SelectedAnnotationProperty, value); }
+    public bool PenCursorVisible { get => GetValue(PenCursorVisibleProperty); set => SetValue(PenCursorVisibleProperty, value); }
+    public Point? PenCursorPos { get => GetValue(PenCursorPosProperty); set => SetValue(PenCursorPosProperty, value); }
+    public double PenCursorStrokeWidth { get => GetValue(PenCursorStrokeWidthProperty); set => SetValue(PenCursorStrokeWidthProperty, value); }
 
     // 自定义绘制控件在布局完成前就可能触发首帧渲染，此时 Bounds 往往是 (0,0) 或一个
     // 过渡尺寸，会把图像错误地钉在角落。这里缓存「最终布局尺寸」（Arrange 是布局的最后一步，
@@ -136,13 +176,18 @@ public class ImageView : Control
             || e.Property == ViewScaleModeProperty || e.Property == BackgroundProperty
             || e.Property == CompareSourceProperty || e.Property == CompareActiveProperty
             || e.Property == CompareAngleProperty || e.Property == CompareOffsetProperty
-            || e.Property == CompareFlipProperty || e.Property == ShowCompareAnnotationsProperty)
+            || e.Property == CompareFlipProperty || e.Property == ShowCompareAnnotationsProperty
+            || e.Property == CropActiveProperty || e.Property == CropRectProperty
+            || e.Property == CropAspectProperty
+            || e.Property == SelectedAnnotationProperty
+            || e.Property == PenCursorVisibleProperty || e.Property == PenCursorPosProperty
+            || e.Property == PenCursorStrokeWidthProperty)
         {
             InvalidateVisual();
         }
     }
 
-    private readonly Dictionary<int, Bitmap> _smallCache = new();
+    private readonly EffectThumbnailCache _smallCache = new();
 
     /// <summary>「文档 1 像素 → 屏幕 1 点」的缩放比（适应窗口时为 fit × Zoom，1:1 时为 Zoom）。</summary>
     private double ComputeBaseScale(double cw, double ch)
@@ -211,6 +256,239 @@ public class ImageView : Control
             using (context.PushTransform(m))
                 InProgress.Draw(context, Source, _smallCache);
         }
+        else
+        {
+            DrawSelection(context, m);
+        }
+
+        // 画笔光标：只在标注模式（画笔）下由视图层置 PenCursorVisible，画在内容之上。
+        // 半径用屏幕像素固定可见（不随缩放缩成一个点），但按笔宽的屏幕实际尺寸给出。
+        if (PenCursorVisible && PenCursorPos is Point cp && !CropActive)
+            DrawPenCursor(context, m, cp);
+
+        if (CropActive) DrawCrop(context, m);
+    }
+
+    private static readonly IBrush SelectionBrush = new SolidColorBrush(Color.FromArgb(255, 90, 170, 255));
+
+    /// <summary>选中标注的虚线包围框（文档空间绘制，线宽按缩放反算，屏幕观感恒定 1.5px）。</summary>
+    private void DrawSelection(DrawingContext context, Matrix m)
+    {
+        if (SelectedAnnotation is not { } sel) return;
+        var s = Math.Max(ActualScale, 1e-4);
+        var b = sel.Bounds;
+        var pad = 3 / s;
+        var w = Math.Max(b.Width, 4) + pad * 2;
+        var h = Math.Max(b.Height, 4) + pad * 2;
+        var r = new Rect(b.X - pad, b.Y - pad, w, h);
+        var pen = new Pen(SelectionBrush, 1.4 / s)
+        {
+            DashStyle = new DashStyle(new double[] { 5, 4 }, 0),
+        };
+        using (context.PushTransform(m))
+            context.DrawRectangle(null, pen, r, 3 / s, 3 / s);
+    }
+
+    private static readonly IBrush PenCursorFill = new SolidColorBrush(Color.FromArgb(35, 255, 255, 255));
+    private static readonly IPen PenCursorOutline = new Pen(new SolidColorBrush(Color.FromArgb(230, 255, 255, 255)), 1.2);
+    private static readonly IPen PenCursorShadow = new Pen(new SolidColorBrush(Color.FromArgb(160, 20, 20, 24)), 2.6);
+
+    /// <summary>画笔预览：白色描边 + 阴影双环，在深浅底色上都可见；直径 = 笔宽在屏幕上的实际尺寸。</summary>
+    private void DrawPenCursor(DrawingContext context, Matrix m, Point docPos)
+    {
+        var screen = m.Transform(docPos);
+        var scale = ComputeBaseScale(CanvasW, CanvasH);
+        var r = Math.Max(3, PenCursorStrokeWidth * scale / 2);
+        context.DrawEllipse(PenCursorFill, PenCursorShadow, screen, r, r);
+        context.DrawEllipse(null, PenCursorOutline, screen, r, r);
+    }
+
+    // ==================== 裁剪框 ====================
+
+    private static readonly IBrush CropDimBrush = new SolidColorBrush(Color.FromArgb(120, 0, 0, 0));
+    private static readonly IBrush CropHandleFill = new SolidColorBrush(Color.FromArgb(235, 255, 255, 255));
+    private static readonly IBrush CropGridBrush = new SolidColorBrush(Color.FromArgb(85, 255, 255, 255));
+
+    private void DrawCrop(DrawingContext context, Matrix m)
+    {
+        if (Source == null) return;
+        var docW = Source.Size.Width;
+        var docH = Source.Size.Height;
+        var r = CropRect;
+        if (r.Width < 1 || r.Height < 1 || docW <= 0 || docH <= 0) return;
+
+        var s = Math.Max(ActualScale, 0.0001);
+        var border = new Pen(Brushes.White, 1.5 / s);
+        var shadow = new Pen(new SolidColorBrush(Color.FromArgb(180, 0, 0, 0)), 3.6 / s);
+        var grid = new Pen(CropGridBrush, 1 / s);
+        var handlePen = new Pen(new SolidColorBrush(Color.FromArgb(255, 28, 28, 34)), 1.2 / s);
+        var hr = 5.2 / s;
+
+        using (context.PushTransform(m))
+        {
+            // 框外压暗（四条矩形，避免 even-odd 几何在不同渲染后端上的差异）
+            if (r.Y > 0) context.FillRectangle(CropDimBrush, new Rect(0, 0, docW, r.Y));
+            if (r.Bottom < docH) context.FillRectangle(CropDimBrush, new Rect(0, r.Bottom, docW, docH - r.Bottom));
+            if (r.X > 0) context.FillRectangle(CropDimBrush, new Rect(0, r.Y, r.X, r.Height));
+            if (r.Right < docW) context.FillRectangle(CropDimBrush, new Rect(r.Right, r.Y, docW - r.Right, r.Height));
+
+            // 三分线，帮助构图 / 证件照头部定位
+            for (var i = 1; i <= 2; i++)
+            {
+                var x = r.X + r.Width * i / 3.0;
+                var y = r.Y + r.Height * i / 3.0;
+                context.DrawLine(grid, new Point(x, r.Y), new Point(x, r.Bottom));
+                context.DrawLine(grid, new Point(r.X, y), new Point(r.Right, y));
+            }
+
+            context.DrawRectangle(null, shadow, r);
+            context.DrawRectangle(null, border, r);
+
+            foreach (var p in CropHandlePoints(r))
+                context.DrawEllipse(CropHandleFill, handlePen, p, hr, hr);
+        }
+    }
+
+    /// <summary>裁剪框 8 个手柄的文档坐标（角 → 边中点）。</summary>
+    private static IEnumerable<Point> CropHandlePoints(Rect r)
+    {
+        var cx = r.X + r.Width / 2;
+        var cy = r.Y + r.Height / 2;
+        yield return new Point(r.X, r.Y);              // NW
+        yield return new Point(cx, r.Y);               // N
+        yield return new Point(r.Right, r.Y);          // NE
+        yield return new Point(r.Right, cy);           // E
+        yield return new Point(r.Right, r.Bottom);     // SE
+        yield return new Point(cx, r.Bottom);          // S
+        yield return new Point(r.X, r.Bottom);         // SW
+        yield return new Point(r.X, cy);               // W
+    }
+
+    /// <summary>裁剪框手柄命中检测（屏幕坐标）。框内未命中手柄返回 Move，框外返回 New。</summary>
+    public CropHandle HitTestCrop(Point screen)
+    {
+        if (!CropActive || Source == null) return CropHandle.None;
+        var r = CropRect;
+        if (r.Width < 1 || r.Height < 1) return CropHandle.None;
+
+        var m = ComputeMatrix(CanvasW, CanvasH);
+        var handles = new[]
+        {
+            CropHandle.NW, CropHandle.N, CropHandle.NE, CropHandle.E,
+            CropHandle.SE, CropHandle.S, CropHandle.SW, CropHandle.W,
+        };
+        var pts = CropHandlePoints(r).ToArray();
+        for (var i = 0; i < pts.Length; i++)
+        {
+            var sp = m.Transform(pts[i]);
+            if (Dist(sp, screen) <= 13) return handles[i];
+        }
+
+        Point doc;
+        try { doc = m.Invert().Transform(screen); }
+        catch { return CropHandle.None; }
+
+        if (r.Contains(doc)) return CropHandle.Move;
+        if (doc.X >= 0 && doc.Y >= 0 && doc.X <= Source.Size.Width && doc.Y <= Source.Size.Height)
+            return CropHandle.New;
+        return CropHandle.None;
+    }
+
+    /// <summary>
+    /// 根据拖动更新裁剪框。startRect 是按下时的框；startDoc 是按下时的文档坐标；
+    /// handle = New 时从 startDoc 重新拉框。返回已约束在图片范围内、并满足 aspect 的矩形。
+    /// </summary>
+    public Rect UpdateCropRect(Rect startRect, Point startDoc, Point cur, CropHandle handle,
+        double aspect, Size docSize)
+    {
+        var docW = docSize.Width;
+        var docH = docSize.Height;
+        if (docW <= 0 || docH <= 0) return startRect;
+        if (aspect <= 0 || !double.IsFinite(aspect)) aspect = 0;
+
+        const double minSize = 12;
+        var minW = Math.Min(minSize, docW);
+        var minH = Math.Min(minSize, docH);
+
+        if (handle == CropHandle.None || handle == CropHandle.Move)
+        {
+            if (handle == CropHandle.None) return startRect;
+            var x = Math.Clamp(startRect.X + (cur.X - startDoc.X), 0, Math.Max(0, docW - startRect.Width));
+            var y = Math.Clamp(startRect.Y + (cur.Y - startDoc.Y), 0, Math.Max(0, docH - startRect.Height));
+            return new Rect(x, y, startRect.Width, startRect.Height);
+        }
+
+        if (handle == CropHandle.New)
+        {
+            var w = Math.Max(Math.Abs(cur.X - startDoc.X), minW);
+            var h = Math.Max(Math.Abs(cur.Y - startDoc.Y), minH);
+            if (aspect > 0)
+            {
+                if (w / h > aspect) h = w / aspect;
+                else w = h * aspect;
+            }
+            var l = cur.X >= startDoc.X ? startDoc.X : startDoc.X - w;
+            var t = cur.Y >= startDoc.Y ? startDoc.Y : startDoc.Y - h;
+            return FitRect(new Rect(l, t, w, h), docW, docH, aspect);
+        }
+
+        var left = startRect.X;
+        var top = startRect.Y;
+        var right = startRect.Right;
+        var bottom = startRect.Bottom;
+
+        switch (handle)
+        {
+            case CropHandle.W: left = Math.Min(cur.X, right - minW); break;
+            case CropHandle.E: right = Math.Max(cur.X, left + minW); break;
+            case CropHandle.N: top = Math.Min(cur.Y, bottom - minH); break;
+            case CropHandle.S: bottom = Math.Max(cur.Y, top + minH); break;
+            case CropHandle.NW: left = Math.Min(cur.X, right - minW); top = Math.Min(cur.Y, bottom - minH); break;
+            case CropHandle.NE: right = Math.Max(cur.X, left + minW); top = Math.Min(cur.Y, bottom - minH); break;
+            case CropHandle.SW: left = Math.Min(cur.X, right - minW); bottom = Math.Max(cur.Y, top + minH); break;
+            case CropHandle.SE: right = Math.Max(cur.X, left + minW); bottom = Math.Max(cur.Y, top + minH); break;
+        }
+
+        var rw = right - left;
+        var rh = bottom - top;
+
+        if (aspect > 0)
+        {
+            // 以拖动幅度较大的一边为准，另一边按比例补齐
+            if (rw / rh > aspect) rh = rw / aspect;
+            else rw = rh * aspect;
+
+            switch (handle)
+            {
+                case CropHandle.NW: left = right - rw; top = bottom - rh; break;
+                case CropHandle.NE: top = bottom - rh; right = left + rw; break;
+                case CropHandle.SW: left = right - rw; bottom = top + rh; break;
+                case CropHandle.SE: right = left + rw; bottom = top + rh; break;
+                case CropHandle.E: top = startRect.Y + startRect.Height / 2 - rh / 2; right = left + rw; break;
+                case CropHandle.W: top = startRect.Y + startRect.Height / 2 - rh / 2; left = right - rw; break;
+                case CropHandle.S: left = startRect.X + startRect.Width / 2 - rw / 2; bottom = top + rh; break;
+                case CropHandle.N: left = startRect.X + startRect.Width / 2 - rw / 2; top = bottom - rh; break;
+            }
+        }
+
+        return FitRect(new Rect(left, top, rw, rh), docW, docH, aspect);
+    }
+
+    /// <summary>把矩形收进图片范围；锁定比例时按比例缩到能放下为止。</summary>
+    private static Rect FitRect(Rect r, double docW, double docH, double aspect)
+    {
+        var w = Math.Min(Math.Max(r.Width, 1), docW);
+        var h = Math.Min(Math.Max(r.Height, 1), docH);
+        if (aspect > 0)
+        {
+            if (w / h > aspect) w = h * aspect;
+            else h = w / aspect;
+            if (w > docW) { w = docW; h = w / aspect; }
+            if (h > docH) { h = docH; w = h * aspect; }
+        }
+        var x = Math.Clamp(r.X, 0, Math.Max(0, docW - w));
+        var y = Math.Clamp(r.Y, 0, Math.Max(0, docH - h));
+        return new Rect(x, y, w, h);
     }
 
     // ==================== 新旧图对比 ====================
@@ -375,6 +653,75 @@ public class ImageView : Control
         var dx = a.X - b.X;
         var dy = a.Y - b.Y;
         return Math.Sqrt(dx * dx + dy * dy);
+    }
+
+    /// <summary>
+    /// 文字命中检测：从最上层往下找，屏幕坐标落在哪个文字标注的包围盒内就返回它。
+    /// 用于「选择工具下拖动文字 / 双击编辑」。包围盒按文档坐标，需先反算到文档空间。
+    /// </summary>
+    public TextAnnotation? HitTestText(Point screen, bool onlyVisibleLayers = true)
+    {
+        if (Source == null || Layers == null) return null;
+        var layers = Layers.ToList();
+        Point doc;
+        try { doc = ComputeMatrix(CanvasW, CanvasH).Invert().Transform(screen); }
+        catch { return null; }
+
+        // 反向遍历：后画的在上层，优先命中
+        for (var li = layers.Count - 1; li >= 0; li--)
+        {
+            var layer = layers[li];
+            if (onlyVisibleLayers && !layer.Visible) continue;
+            for (var i = layer.Items.Count - 1; i >= 0; i--)
+            {
+                if (layer.Items[i] is not TextAnnotation t) continue;
+                var b = t.Bounds;
+                // 给几个像素容差，便于小字也能点中（用 X+Width 避免 Right 属性/方法歧义）
+                if (doc.X >= b.X - 3 && doc.X <= b.X + b.Width + 3 &&
+                    doc.Y >= b.Y - 3 && doc.Y <= b.Y + b.Height + 3)
+                    return t;
+            }
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// 标注命中检测（屏幕坐标）：从最上层（最后一个图层 / 最后添加的标注）往下找，
+    /// 返回距离指针最近、且在容差内的那个标注。layerId 传 &gt;0 时只在该图层内找。
+    /// 线 / 箭头按线段距离命中，其余按包围盒膨胀命中，容差随缩放反算（屏幕恒定约 6px）。
+    /// </summary>
+    public Annotation? HitTestAnnotation(Point screen, int layerId = 0, bool onlyVisibleLayers = true)
+    {
+        if (Source == null || Layers == null) return null;
+        var layers = Layers.ToList();
+        if (Math.Abs(ActualScale) < 1e-6) return null;
+
+        Point doc;
+        try { doc = ComputeMatrix(CanvasW, CanvasH).Invert().Transform(screen); }
+        catch { return null; }
+
+        var tol = 6 / Math.Max(ActualScale, 1e-4);
+        Annotation? best = null;
+        var bestDist = double.MaxValue;
+
+        for (var li = layers.Count - 1; li >= 0; li--)
+        {
+            var layer = layers[li];
+            if (onlyVisibleLayers && !layer.Visible) continue;
+            if (layerId > 0 && layer.Id != layerId) continue;
+            for (var i = layer.Items.Count - 1; i >= 0; i--)
+            {
+                var a = layer.Items[i];
+                var d = a.HitDistance(doc);
+                var limit = tol + a.StrokeWidth / 2;
+                if (d > limit) continue;
+                // 后画的在上层：同一 tolerate 距离内优先取上层，故先遇到就收（除非更近但上层已命中）
+                if (d < bestDist) { best = a; bestDist = d; }
+                break;
+            }
+            if (best != null) break;
+        }
+        return best;
     }
 
     /// <summary>命中检测：屏幕坐标下哪个手柄被按下（中点优先）。</summary>

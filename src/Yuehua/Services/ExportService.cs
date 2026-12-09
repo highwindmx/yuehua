@@ -55,7 +55,9 @@ public static class ExportService
             using var mag = CompositeAt(loaded, layers, opt, w, h);
             mag.Format = fmt;
             if (IsLossy(opt.Format)) mag.Quality = (uint)opt.Quality;
+            if (opt.Effect == ExportEffect.PencilSketch) ImageEffectsService.ApplyPencilSketch(mag);
             ApplyViewTransform(mag, opt);
+            ApplyDensity(mag, opt);
             mag.Write(outPath);
             return;
         }
@@ -79,7 +81,9 @@ public static class ExportService
                 else { best = mid; hi = mid - 1; }
             }
             mag.Quality = (uint)best;
+            if (opt.Effect == ExportEffect.PencilSketch) ImageEffectsService.ApplyPencilSketch(mag);
             ApplyViewTransform(mag, opt);
+            ApplyDensity(mag, opt);
             mag.Write(outPath);
         }
         else
@@ -101,9 +105,18 @@ public static class ExportService
             }
             using var outMag = CompositeAt(loaded, layers, opt, bestW, bestH);
             outMag.Format = fmt;
+            if (opt.Effect == ExportEffect.PencilSketch) ImageEffectsService.ApplyPencilSketch(outMag);
             ApplyViewTransform(outMag, opt);
+            ApplyDensity(outMag, opt);
             outMag.Write(outPath);
         }
+    }
+
+    /// <summary>写入 DPI 元数据（证件照按 300DPI 冲印；0 表示不改动）。</summary>
+    private static void ApplyDensity(MagickImage mag, ExportOptions opt)
+    {
+        if (opt.Dpi > 0)
+            mag.Density = new Density(opt.Dpi, opt.Dpi, DensityUnit.PixelsPerInch);
     }
 
     /// <summary>

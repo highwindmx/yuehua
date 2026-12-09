@@ -1,0 +1,59 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="Yuehua.Views.Base64Dialog"
+        Title="转为 Base64"
+        Width="640" Height="500"
+        MinWidth="420" MinHeight="300"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource YhPanel}"
+        ExtendClientAreaToDecorationsHint="True"
+        ExtendClientAreaTitleBarHeightHint="34"
+        WindowDecorations="BorderOnly">
+
+  <Grid RowDefinitions="34,*,Auto">
+    <Border Grid.Row="0" Background="{DynamicResource YhGlassBar}"
+            BorderThickness="0,0,0,1" BorderBrush="{DynamicResource YhGlassEdge}"
+            PointerPressed="OnTitleBarPointerPressed">
+      <Grid ColumnDefinitions="Auto,*,Auto" Margin="13,0,0,0">
+        <Path Grid.Column="0" Classes="icon" Width="15" Height="15"
+              Data="{StaticResource ic_base64}" VerticalAlignment="Center"/>
+        <TextBlock Grid.Column="1" Text="转为 Base64" FontWeight="SemiBold" FontSize="12.5"
+                   VerticalAlignment="Center" Margin="9,0,0,0"/>
+        <Button Grid.Column="2" Classes="win" Click="OnCloseClick" ToolTip.Tip="关闭">
+          <Path Classes="icon win" Data="{StaticResource ic_close}"/>
+        </Button>
+      </Grid>
+    </Border>
+
+    <Grid Grid.Row="1" RowDefinitions="Auto,*,Auto" Margin="12">
+      <StackPanel Grid.Row="0" Spacing="6" Margin="0,0,0,8">
+        <TextBlock x:Name="InfoText" Text="正在读取文件…" Classes="dim" FontSize="11.5"
+                   TextTrimming="CharacterEllipsis"/>
+        <CheckBox x:Name="PrefixCheck" Content="包含 data:image/...;base64, 前缀" FontSize="11.5"
+                  IsChecked="True" Click="OnPrefixChanged"/>
+      </StackPanel>
+
+      <Border Grid.Row="1" CornerRadius="6" BorderBrush="{DynamicResource YhBorder}" BorderThickness="1">
+        <TextBox x:Name="Base64Box" Margin="1" AcceptsReturn="True" IsReadOnly="True"
+                 TextWrapping="Wrap" FontFamily="Consolas" FontSize="11.5"
+                 VerticalAlignment="Stretch" HorizontalAlignment="Stretch"
+                 ScrollViewer.VerticalScrollBarVisibility="Auto"
+                 PlaceholderText="编码结果将在这里显示"/>
+      </Border>
+
+      <TextBlock Grid.Row="2" x:Name="HintText" Classes="dim" FontSize="11" Margin="0,6,0,0"
+                 TextWrapping="Wrap" Opacity="0.85"/>
+    </Grid>
+
+    <Border Grid.Row="2" Padding="12,8" Background="{DynamicResource YhChrome}"
+            BorderThickness="0,1,0,0" BorderBrush="{DynamicResource YhBorder}">
+      <Grid ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="8">
+        <TextBlock Grid.Column="0" x:Name="StatusText" Classes="dim" FontSize="11.5"
+                   VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+        <Button Grid.Column="1" Classes="mini" Content="复制全部" Height="26" Click="OnCopyClick"/>
+        <Button Grid.Column="2" Classes="mini" Content="保存 .txt…" Height="26" Click="OnSaveClick"/>
+        <Button Grid.Column="3" Classes="accent" Content="关闭" Height="26" Width="70" Click="OnCloseClick"/>
+      </Grid>
+    </Border>
+  </Grid>
+</Window>

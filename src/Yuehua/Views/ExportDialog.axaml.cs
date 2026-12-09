@@ -64,6 +64,14 @@ public partial class ExportDialog : Window
 
     private async Task SaveAsync()
     {
+        if (_vm.HasCrop && _vm.IsIcoFormat)
+        {
+            await new MessageDialog("裁剪导出不支持 ICO", "请换一种格式",
+                "ICO 是多尺寸图标容器，与裁剪区域导出冲突。请在上方「格式」里改为 JPEG / PNG / WebP / BMP / TIFF，或先退出裁剪。")
+                .ShowDialog(this);
+            return;
+        }
+
         var def = Path.GetFileNameWithoutExtension(_vm.FileName);
         if (string.IsNullOrEmpty(def)) def = "image";
 

@@ -54,9 +54,33 @@ public class ThumbnailItem : INotifyPropertyChanged
     public event PropertyChangedEventHandler? PropertyChanged;
 }
 
-public class ExifEntry
+/// <summary>一条相似图结果：底栏卡片显示缩略图 + 文件名 + 相似度。</summary>
+public class SimilarItem : INotifyPropertyChanged
 {
-    public string Key { get; set; } = "";
+    public string Path { get; init; } = "";
+    public string Name { get; init; } = "";
+    /// <summary>余弦相似度 0..1（查询图自身为 1，已被排除在结果外）。</summary>
+    public double Score { get; init; }
+
+    public string ScoreText => $"{(int)Math.Round(Score * 100)}%";
+
+    private Bitmap? _image;
+    public Bitmap? Image
+    {
+        get => _image;
+        set
+        {
+            if (ReferenceEquals(_image, value)) return;
+            _image = value;
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Image)));
+        }
+    }
+
+    public event PropertyChangedEventHandler? PropertyChanged;
+}
+
+public class ExifEntry
+{    public string Key { get; set; } = "";
     public string Value { get; set; } = "";
 }
 
@@ -131,10 +155,130 @@ public partial class MainViewModel : ObservableObject
         { 10.0, 25, 50, 75, 100, 150, 200, 300, 400, 500, 600, 700, 800 };
 
     [ObservableProperty] private ToolType _currentTool = ToolType.Select;
+
+    // ---------- 画布属性条：右键工具显隐，贴在对应工具右侧 ----------
+    /// <summary>属性条是否展开（右键工具切换显隐；默认收起，避免常驻挡画面）。</summary>
+    [ObservableProperty] private bool _propertyBarVisible;
+    /// <summary>属性条当前对应哪个工具（右键不同工具时换位置；同一工具再次右键收起）。</summary>
+    [ObservableProperty] private ToolType _propertyBarTool = ToolType.Select;
+    /// <summary>属性条在画布 Overlay 里的位置（code-behind 按按钮位置算）。</summary>
+    [ObservableProperty] private Thickness _propertyBarMargin = new(48, 0, 0, 0);
+
     [ObservableProperty] private string _currentColor = "#FFFF0000";
     [ObservableProperty] private double _strokeWidth = 3;
-    [ObservableProperty] private string _currentText = "文字";
+    /// <summary>上一次输入的文字。右侧面板不再提供常驻输入框，这里只作新建时的预填值（默认空）。</summary>
+    [ObservableProperty] private string _currentText = "";
     [ObservableProperty] private double _effectStrength = 12;
+
+    // ---------- 文字排版属性（右侧「文字」卡片；选中文字时实时套用，否则作为新建默认值）----------
+    /// <summary>字体族名；空串 = 跟随系统默认字体（中文 Windows 通常是微软雅黑）。</summary>
+    [ObservableProperty] private string _textFontFamily = "";
+    [ObservableProperty] private double _textFontSize = 24;
+    [ObservableProperty] private bool _textBold;
+    [ObservableProperty] private bool _textItalic;
+    [ObservableProperty] private double _textLetterSpacing;
+    [ObservableProperty] private double _textLineHeightScale = 1.25;
+    [ObservableProperty] private TextAlignment _textAlign = TextAlignment.Left;
+
+    private Guid? _selectedTextId;
+    /// <summary>当前选中的文字标注（选择工具点中文字时由视图层设置，点空白处清空）。</summary>
+    public Guid? SelectedTextId
+    {
+        get => _selectedTextId;
+        set
+        {
+            if (_selectedTextId == value) return;
+            _selectedTextId = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(HasSelectedText));
+            OnPropertyChanged(nameof(IsTextContextVisible));
+            OnPropertyChanged(nameof(IsNotTextContext));
+            SyncTextPropsFromSelection();
+        }
+    }
+
+    public bool HasSelectedText => _selectedTextId != null;
+    public bool IsTextTool => CurrentTool == ToolType.Text;
+    public bool IsTextAlignLeft => TextAlign == TextAlignment.Left;
+    public bool IsTextAlignCenter => TextAlign == TextAlignment.Center;
+    public bool IsTextAlignRight => TextAlign == TextAlignment.Right;
+    /// <summary>右侧「文字」卡片何时显示：文字工具激活，或选中了某个文字。</summary>
+    public bool IsTextContextVisible => IsTextTool || HasSelectedText;
+    /// <summary>线宽对文字无效：文字工具下、或选中文字时隐藏线宽行。</summary>
+    public bool IsNotTextContext => !IsTextContextVisible;
+
+    private IReadOnlyList<string>? _systemFonts;
+    /// <summary>系统字体族名列表（懒加载，避免拖慢启动）。</summary>
+    public IReadOnlyList<string> SystemFontNames
+    {
+        get
+        {
+            if (_systemFonts != null) return _systemFonts;
+            var names = new List<string>();
+            try { names.AddRange(FontManager.Current.SystemFonts.Select(f => f.Name)); }
+            catch { /* 枚举失败退回默认 */ }
+            if (names.Count == 0) names.Add("Microsoft YaHei UI");
+            names.Sort(StringComparer.CurrentCultureIgnoreCase);
+            _systemFonts = names;
+            return _systemFonts;
+        }
+    }
+
+    private bool _syncingTextProps;
+    private DispatcherTimer? _textCommitTimer;
+    private Guid? _pendingTextCommitId;
+
+    /// <summary>选中文字变化时把它的实际排版属性回填到面板，避免滑条显示旧值。</summary>
+    private void SyncTextPropsFromSelection()
+    {
+        if (SelectedTextId is not { } id || FindAnnotation(id) is not TextAnnotation t) return;
+        _syncingTextProps = true;
+        try
+        {
+            TextFontFamily = t.FontFamilyName;
+            TextFontSize = t.FontSize;
+            TextBold = t.Bold;
+            TextItalic = t.Italic;
+            TextLetterSpacing = t.LetterSpacing;
+            TextLineHeightScale = t.LineHeightScale > 0 ? t.LineHeightScale : 1.25;
+            TextAlign = t.Align;
+        }
+        finally { _syncingTextProps = false; }
+    }
+
+    /// <summary>面板改属性 → 实时写到选中文字（滑条拖动时重绘即时，历史/侧车等停手再记）。</summary>
+    private void ApplyTextPropsToSelection()
+    {
+        if (_syncingTextProps) return;
+        if (SelectedTextId is not { } id || FindAnnotation(id) is not TextAnnotation t) return;
+        t.FontFamilyName = TextFontFamily;
+        t.FontSize = TextFontSize;
+        t.Bold = TextBold;
+        t.Italic = TextItalic;
+        t.LetterSpacing = TextLetterSpacing;
+        t.LineHeightScale = TextLineHeightScale;
+        t.Align = TextAlign;
+        t.InvalidateLayout();
+        OnPropertyChanged(nameof(Layers));
+        ScheduleTextCommit(id);
+    }
+
+    private void ScheduleTextCommit(Guid id)
+    {
+        if (_textCommitTimer == null)
+        {
+            _textCommitTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(400) };
+            _textCommitTimer.Tick += (_, _) =>
+            {
+                _textCommitTimer.Stop();
+                if (_pendingTextCommitId is { } pid) CommitAnnotationEdit(pid, "文字排版");
+                _pendingTextCommitId = null;
+            };
+        }
+        _pendingTextCommitId = id;
+        _textCommitTimer.Stop();
+        _textCommitTimer.Start();
+    }
 
     /// <summary>视图变换是否已改动且尚未保存：旋转 / 翻转会置 true，关闭图片或成功导出后清零。
     /// 关闭窗口时据此弹「是否保存」提示（仅旋转 / 翻转触发，标注本身已自动存侧车）。
@@ -146,6 +290,12 @@ public partial class MainViewModel : ObservableObject
     [ObservableProperty] private bool _isUiHidden;
     [ObservableProperty] private bool _uiVisible = true;
     [ObservableProperty] private int _currentLayerId;
+
+    /// <summary>
+    /// 画布拖动目标是否为「原图」：true = 拖动平移画布；false = 拖动移动当前标注层的元素。
+    /// 标注面板顶部有一行「原图」可点选，避免「想平移却把标注拖歪 / 想移动标注却把图拖走」。
+    /// </summary>
+    [ObservableProperty] private bool _baseImageSelected = true;
     [ObservableProperty] private Annotation? _inProgress;
 
     // ---------- 面板 / 主题 ----------
@@ -183,7 +333,7 @@ public partial class MainViewModel : ObservableObject
     // ---------- 看图 / 标注 两种模式 ----------
     /// <summary>标注模式：默认关闭，产品定位是「先看图」，标注工具按需唤出。</summary>
     [ObservableProperty] private bool _annotateMode;
-    /// <summary>右侧面板当前页：0=标注 1=信息 2=导出</summary>
+    /// <summary>右侧面板当前页：0=标注 1=信息 2=导出 3=工具</summary>
     [ObservableProperty] private int _panelTabIndex = 1;
 
     // ---------- 新旧图对比 ----------
@@ -202,6 +352,146 @@ public partial class MainViewModel : ObservableObject
     /// <summary>对比图文件名（工具条上提示用户当前对比的是哪张）。</summary>
     [ObservableProperty] private string _compareName = "";
 
+    // ---------- 裁剪 / 证件照 ----------
+    [ObservableProperty] private bool _cropActive;
+    /// <summary>裁剪框（文档坐标 = 显示位图逻辑坐标）。</summary>
+    [ObservableProperty] private Rect _cropRect;
+    [ObservableProperty] private CropPreset _selectedCropPreset = CropPreset.All[0];
+
+    public IReadOnlyList<CropPreset> CropPresets => CropPreset.All;
+    /// <summary>当前预设的宽高比（0 = 自由）。</summary>
+    public double CropAspect => SelectedCropPreset?.Aspect ?? 0;
+    public bool HasCrop => CropActive && CropRect.Width >= 1 && CropRect.Height >= 1;
+
+    /// <summary>裁剪信息：证件照显示最终输出像素与 DPI，自由裁剪显示区域原像素。</summary>
+    public string CropSizeText
+    {
+        get
+        {
+            if (!HasCrop) return "";
+            var p = SelectedCropPreset;
+            if (p is { IsIdPhoto: true })
+                return $"输出 {p.PixelWidth} × {p.PixelHeight} px · {p.Dpi} DPI";
+            var (w, h) = GetCropOutputSize();
+            return $"区域 {w} × {h} px";
+        }
+    }
+
+    partial void OnCropActiveChanged(bool value)
+    {
+        if (value)
+        {
+            if (_current == null || VideoMode || CompareActive)
+            {
+                CropActive = false;
+                return;
+            }
+            AnnotateMode = false;
+            if (CropRect.Width < 1 || CropRect.Height < 1) FitCropToPreset();
+            StatusText = "裁剪模式：拖动框或手柄调整区域，点「应用」另存为";
+        }
+        else
+        {
+            CropRect = default;
+            if (_current != null) StatusText = FileName;
+        }
+        OnPropertyChanged(nameof(HasCrop));
+        OnPropertyChanged(nameof(CropSizeText));
+        OnPropertyChanged(nameof(ExportSummaryText));
+    }
+
+    partial void OnCropRectChanged(Rect value)
+    {
+        OnPropertyChanged(nameof(HasCrop));
+        OnPropertyChanged(nameof(CropSizeText));
+        OnPropertyChanged(nameof(ExportSummaryText));
+    }
+
+    partial void OnSelectedCropPresetChanged(CropPreset value)
+    {
+        OnPropertyChanged(nameof(CropAspect));
+        if (CropActive) FitCropToPreset();
+        OnPropertyChanged(nameof(CropSizeText));
+        OnPropertyChanged(nameof(ExportSummaryText));
+    }
+
+    /// <summary>按当前预设，在图片中央放一个最大可用比例框。</summary>
+    public void FitCropToPreset()
+    {
+        var size = CurrentDisplay?.Size ?? default;
+        if (size.Width <= 0 || size.Height <= 0) return;
+
+        var aspect = CropAspect;
+        double w, h;
+        if (aspect > 0)
+        {
+            var maxW = size.Width * 0.9;
+            var maxH = size.Height * 0.9;
+            if (maxW / maxH > aspect) w = maxH * aspect;
+            else w = maxW;
+            h = w / aspect;
+        }
+        else
+        {
+            w = size.Width * 0.8;
+            h = size.Height * 0.8;
+        }
+        CropRect = new Rect((size.Width - w) / 2, (size.Height - h) / 2, w, h);
+    }
+
+    /// <summary>裁剪结果的最终像素尺寸：证件照按 mm × DPI；其余按原图分辨率换算。</summary>
+    public (int Width, int Height) GetCropOutputSize()
+    {
+        var p = SelectedCropPreset;
+        if (p is { IsIdPhoto: true }) return (p.PixelWidth, p.PixelHeight);
+
+        var disp = CurrentDisplay?.Size ?? default;
+        if (_current == null || disp.Width <= 0 || disp.Height <= 0) return (0, 0);
+        var sx = _current.OriginalWidth / disp.Width;
+        var sy = _current.OriginalHeight / disp.Height;
+        return ((int)Math.Round(CropRect.Width * sx), (int)Math.Round(CropRect.Height * sy));
+    }
+
+    [RelayCommand]
+    private void ToggleCrop() => CropActive = !CropActive;
+
+    /// <summary>把当前裁剪框另存为新文件（不覆盖原图）。</summary>
+    public async Task ExportCropAsync(string outPath, int targetW, int targetH, string format, int dpi)
+    {
+        if (_current == null) return;
+        var opts = new ExportOptions
+        {
+            Mode = ExportMode.Pixel,
+            TargetWidth = targetW,
+            TargetHeight = targetH,
+            KeepAspect = false,
+            Quality = (int)ExportQuality,
+            Format = format,
+            Filter = ExportFilterEnum,
+            BakeAnnotations = ExportBake,
+            CropRect = CropRect,
+            Dpi = dpi,
+            Rotation = (int)Math.Round(Rotation),
+            FlipX = FlipX,
+            FlipY = FlipY,
+        };
+
+        StatusText = "正在裁剪并导出…";
+        try
+        {
+            await Task.Run(() => ExportService.Export(_current, _engine.Layers, opts, outPath));
+            _transformDirty = false;
+            // 先退出裁剪（其回调会把状态栏恢复成文件名），再写成功提示
+            CropActive = false;
+            StatusText = $"已裁剪并导出: {Path.GetFileName(outPath)}";
+        }
+        catch (Exception ex)
+        {
+            StatusText = $"裁剪导出失败: {ex.Message}";
+            throw;
+        }
+    }
+
     // 导出 UI 绑定包装（类型对齐 Avalonia 控件，导出时同步进 ExportOpts）
     [ObservableProperty] private double _exportTargetWidth = 1920;
     [ObservableProperty] private double _exportTargetHeight = 1080;
@@ -216,6 +506,10 @@ public partial class MainViewModel : ObservableObject
     /// <summary>ICO 最大边长（生成的标准帧中最大的那个）。</summary>
     [ObservableProperty] private int _exportIcoMaxSize = 256;
     [ObservableProperty] private bool _exportBake = true;
+    /// <summary>导出效果：0 = 原图，1 = 铅笔素描（另存为对话框里选择）。</summary>
+    [ObservableProperty] private int _exportEffectIndex;
+
+    partial void OnExportEffectIndexChanged(int value) => OnPropertyChanged(nameof(ExportSummaryText));
 
     /// <summary>当前图片原始像素尺寸（导出尺寸的基准）。</summary>
     [ObservableProperty] private int _exportSourceWidth;
@@ -259,11 +553,25 @@ public partial class MainViewModel : ObservableObject
         : "—";
 
     /// <summary>导出设置一句话摘要（侧栏与对话框共用）。ICO 摘要反映专属尺寸与背景，不再显示栅格宽高。</summary>
-    public string ExportSummaryText => IsIcoFormat
-        ? $"ICO 最大 {ExportIcoMaxSize} × {ExportIcoMaxSize}  ·  {IcoBackgroundLabel}  ·  {IcoMaxSizeOptions.Count(s => s <= ExportIcoMaxSize)} 帧"
-        : ExportModeEnum == ExportMode.Pixel
-            ? $"{(int)ExportTargetWidth} × {(int)ExportTargetHeight}  ·  {ExportFormat.ToUpper()}  ·  Q{(int)ExportQuality}"
-            : $"≤ {(int)ExportTargetKb} KB  ·  {ExportFormat.ToUpper()}  ·  Q{(int)ExportQuality}";
+    public string ExportSummaryText
+    {
+        get
+        {
+            if (HasCrop)
+            {
+                var (cw, ch) = GetCropOutputSize();
+                var dpiPart = SelectedCropPreset is { IsIdPhoto: true } p ? $" · {p.Dpi}DPI" : "";
+                return $"裁剪 {cw} × {ch}{dpiPart} · {ExportFormat.ToUpper()}{EffectSuffix}";
+            }
+            return IsIcoFormat
+                ? $"ICO 最大 {ExportIcoMaxSize} × {ExportIcoMaxSize}  ·  {IcoBackgroundLabel}  ·  {IcoMaxSizeOptions.Count(s => s <= ExportIcoMaxSize)} 帧"
+                : ExportModeEnum == ExportMode.Pixel
+                    ? $"{(int)ExportTargetWidth} × {(int)ExportTargetHeight}  ·  {ExportFormat.ToUpper()}  ·  Q{(int)ExportQuality}{EffectSuffix}"
+                    : $"≤ {(int)ExportTargetKb} KB  ·  {ExportFormat.ToUpper()}  ·  Q{(int)ExportQuality}{EffectSuffix}";
+        }
+    }
+
+    private string EffectSuffix => ExportEffectIndex == 1 ? "  ·  铅笔素描" : "";
 
     private string IcoBackgroundLabel => ExportIcoBackground switch
     {
@@ -347,11 +655,48 @@ public partial class MainViewModel : ObservableObject
     private SolidColorBrush _colorBrush = new(Colors.Red);
     public SolidColorBrush CurrentColorBrush => _colorBrush;
 
+    /// <summary>调色盘（ColorView）双向绑定用的颜色值。存储仍是 #AARRGGBB 字符串，方便侧车序列化。</summary>
+    public Color CurrentColorValue
+    {
+        get => Color.TryParse(CurrentColor, out var c) ? c : Colors.Red;
+        set => CurrentColor = $"#{value.A:X2}{value.R:X2}{value.G:X2}{value.B:X2}";
+    }
+
+    /// <summary>HEX 输入框的文本（#RRGGBB，Alpha 由色条单独控制，不在框里出现）。</summary>
+    public string CurrentColorHex
+        => Color.TryParse(CurrentColor, out var c) ? $"#{c.R:X2}{c.G:X2}{c.B:X2}" : "#FF0000";
+
+    /// <summary>Alpha 百分比文本（HEX 框右侧的小标注，说明当前不透明度）。</summary>
+    public string CurrentColorAlphaText
+        => (Color.TryParse(CurrentColor, out var c) ? c.A : (byte)255) * 100 / 255 + "%";
+
+    /// <summary>
+    /// 应用 HEX 文本：支持 #RGB / #RRGGBB / #AARRGGBB，也接受不带 # 的写法。
+    /// 返回 false 表示解析失败（调用方负责把输入框恢复成当前颜色）。
+    /// </summary>
+    public bool TryApplyColorHex(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return false;
+        var t = text.Trim().TrimStart('#');
+        if (t.Length == 3)
+            t = string.Concat(t[0], t[0], t[1], t[1], t[2], t[2]);
+        if (t.Length == 6) t = "FF" + t;
+        if (t.Length != 8) return false;
+        for (var i = 0; i < 8; i++)
+            if (!Uri.IsHexDigit(t[i])) return false;
+
+        CurrentColor = "#" + t.ToUpperInvariant();
+        return true;
+    }
+
     private void SyncColorBrush()
     {
         try { _colorBrush = new SolidColorBrush(Color.Parse(CurrentColor)); }
         catch { _colorBrush = new SolidColorBrush(Colors.Red); }
         OnPropertyChanged(nameof(CurrentColorBrush));
+        OnPropertyChanged(nameof(CurrentColorValue));
+        OnPropertyChanged(nameof(CurrentColorHex));
+        OnPropertyChanged(nameof(CurrentColorAlphaText));
     }
 
     // ================= 设置：工具条浮动样式 =================
@@ -416,6 +761,8 @@ public partial class MainViewModel : ObservableObject
             Settings.AutoFade = null;
             SettingsService.Save(Settings);
         }
+
+        RefreshPlugins();
     }
 
     private static readonly BoxShadows CardShadow =
@@ -663,6 +1010,7 @@ public partial class MainViewModel : ObservableObject
         else
         {
             CurrentTool = ToolType.Select;
+            PropertyBarVisible = false; // 离开标注模式顺手收起属性条
             PanelTabIndex = 1;          // 信息页（看图模式默认看信息）
         }
     }
@@ -763,7 +1111,29 @@ public partial class MainViewModel : ObservableObject
         SetZoomPercentCommand.Execute(Math.Clamp(v, 1, 800));
         return true;
     }
-    partial void OnCurrentToolChanged(ToolType value) => OnPropertyChanged(nameof(IsEffectTool));
+    partial void OnCurrentToolChanged(ToolType value)
+    {
+        OnPropertyChanged(nameof(IsEffectTool));
+        OnPropertyChanged(nameof(IsTextTool));
+        OnPropertyChanged(nameof(IsTextContextVisible));
+        OnPropertyChanged(nameof(IsNotTextContext));
+        // 切走工具就清掉文字选中，避免在别的工具下误改上一次选中的文字
+        if (value != ToolType.Text) SelectedTextId = null;
+    }
+
+    partial void OnTextFontFamilyChanged(string value) => ApplyTextPropsToSelection();
+    partial void OnTextFontSizeChanged(double value) => ApplyTextPropsToSelection();
+    partial void OnTextBoldChanged(bool value) => ApplyTextPropsToSelection();
+    partial void OnTextItalicChanged(bool value) => ApplyTextPropsToSelection();
+    partial void OnTextLetterSpacingChanged(double value) => ApplyTextPropsToSelection();
+    partial void OnTextLineHeightScaleChanged(double value) => ApplyTextPropsToSelection();
+    partial void OnTextAlignChanged(TextAlignment value)
+    {
+        OnPropertyChanged(nameof(IsTextAlignLeft));
+        OnPropertyChanged(nameof(IsTextAlignCenter));
+        OnPropertyChanged(nameof(IsTextAlignRight));
+        ApplyTextPropsToSelection();
+    }
     partial void OnCurrentColorChanged(string value) => SyncColorBrush();
 
     partial void OnThumbsVisibleChanged(bool value)
@@ -910,24 +1280,43 @@ public partial class MainViewModel : ObservableObject
     }
 
     /// <summary>安全枚举目录下的图片（遇到无权限/损坏项跳过，不中断整体加载）。</summary>
-    private static List<string> ScanImages(string folder)
+    private static List<string> ScanImages(string folder) => ScanImageFiles(folder, false);
+
+    /// <summary>单次相似图检索最多纳入的图片数（防止误选整个盘符时无限索引）。</summary>
+    public const int MaxScanFiles = 4000;
+
+    /// <summary>
+    /// 枚举目录下的图片文件（recursive = 含子文件夹），供本地相似图索引使用。
+    /// truncated = 命中 <see cref="MaxScanFiles"/> 上限被截断。
+    /// </summary>
+    public static List<string> ScanImageFiles(string folder, bool recursive, out bool truncated)
     {
+        truncated = false;
         var list = new List<string>();
+        if (!Directory.Exists(folder)) return list;
+
+        var options = new EnumerationOptions
+        {
+            RecurseSubdirectories = recursive,
+            IgnoreInaccessible = true,
+            AttributesToSkip = FileAttributes.System,
+        };
         try
         {
-            using var e = Directory.EnumerateFiles(folder).GetEnumerator();
-            while (true)
+            foreach (var f in Directory.EnumerateFiles(folder, "*", options))
             {
-                try { if (!e.MoveNext()) break; }
-                catch { break; }                       // IO 异常：停止枚举但保留已有结果
-                var f = e.Current;
-                if (f != null && ImageExts.Contains(Path.GetExtension(f))) list.Add(f);
+                if (!ImageExts.Contains(Path.GetExtension(f))) continue;
+                list.Add(f);
+                if (list.Count >= MaxScanFiles) { truncated = true; break; }
             }
         }
-        catch { /* 目录不可访问：返回空列表 */ }
+        catch { /* 目录枚举中途不可访问：保留已有结果 */ }
         list.Sort(NaturalCompare);
         return list;
     }
+
+    public static List<string> ScanImageFiles(string folder, bool recursive)
+        => ScanImageFiles(folder, recursive, out _);
 
     /// <summary>定位文件在列表中的下标（忽略大小写与路径分隔符差异）。</summary>
     private static int IndexOfPath(List<string> files, string? path)
@@ -1093,6 +1482,7 @@ public partial class MainViewModel : ObservableObject
     {
         if (index < 0 || index >= _files.Count) return;
         var token = ++_loadToken;
+        CropActive = false;
         CurrentIndex = index;
         var path = _files[index];
         StatusText = $"正在打开 {Path.GetFileName(path)}…";
@@ -1152,6 +1542,7 @@ public partial class MainViewModel : ObservableObject
         _transformDirty = false;
 
         LoadSidecar(path);
+        BaseImageSelected = true;
 
         var neigh = new List<string>();
         if (index > 0) neigh.Add(_files[index - 1]);
@@ -1159,9 +1550,121 @@ public partial class MainViewModel : ObservableObject
         _cache.Prefetch(neigh);
     }
 
+    // ==================== 本地相似图检索（DINOv2 插件）====================
+
+    /// <summary>相似图结果（底栏「相似图」标签的数据源）。</summary>
+    public ObservableCollection<SimilarItem> SimilarItems { get; } = new();
+
+    /// <summary>底栏缩略图卡当前显示「相似图」而非「本文件夹」。</summary>
+    [ObservableProperty] private bool _similarTabActive;
+    /// <summary>检索进行中（索引 / 比对）。</summary>
+    [ObservableProperty] private bool _similarBusy;
+    [ObservableProperty] private string _similarStatus = "";
+    [ObservableProperty] private string _similarQueryName = "";
+
+    public bool HasSimilarItems => SimilarItems.Count > 0;
+    /// <summary>空结果提示：不在忙且没有结果时显示一行引导文字。</summary>
+    public bool SimilarHintVisible => !SimilarBusy && SimilarItems.Count == 0;
+    /// <summary>检索结束后的一行摘要（目录 · 张数 · 耗时）。</summary>
+    public bool SimilarSummaryVisible => !SimilarBusy && SimilarStatus.Length > 0;
+    /// <summary>底栏「本文件夹」标签是否激活（与「相似图」互斥）。</summary>
+    public bool FolderTabActive => !SimilarTabActive;
+
+    partial void OnSimilarTabActiveChanged(bool value)
+    {
+        // 切到相似图时把底栏叫出来，否则点了面板按钮却看不到结果区
+        if (value && !ThumbsVisible) ThumbsVisible = true;
+        OnPropertyChanged(nameof(FolderTabActive));
+    }
+
+    partial void OnSimilarBusyChanged(bool value)
+    {
+        OnPropertyChanged(nameof(SimilarHintVisible));
+        OnPropertyChanged(nameof(SimilarSummaryVisible));
+    }
+
+    public void SelectFolderTab() => SimilarTabActive = false;
+    public void SelectSimilarTab() => SimilarTabActive = true;
+
+    public void BeginSimilarSearch(string queryPath)
+    {
+        SimilarQueryName = Path.GetFileName(queryPath);
+        SimilarStatus = "正在准备模型…";
+        SimilarBusy = true;
+        SimilarTabActive = true;
+        SimilarItems.Clear();
+        OnPropertyChanged(nameof(HasSimilarItems));
+        OnPropertyChanged(nameof(SimilarHintVisible));
+        OnPropertyChanged(nameof(SimilarSummaryVisible));
+    }
+
+    public void ReportSimilarProgress(EmbedProgress p)
+        => SimilarStatus = p.Indexing ? $"索引特征 {p.Done}/{p.Total}…" : "正在比对…";
+
+    public void CompleteSimilarSearch(SimilarSearchResult result, string folder)
+    {
+        SimilarBusy = false;
+        SimilarItems.Clear();
+        foreach (var h in result.Hits)
+            SimilarItems.Add(new SimilarItem
+            {
+                Path = h.Path,
+                Name = Path.GetFileName(h.Path),
+                Score = h.Score,
+            });
+        OnPropertyChanged(nameof(HasSimilarItems));
+        OnPropertyChanged(nameof(SimilarHintVisible));
+        OnPropertyChanged(nameof(SimilarSummaryVisible));
+
+        var name = string.IsNullOrEmpty(folder) ? "所选文件夹" : new DirectoryInfo(folder).Name;
+        SimilarStatus = SimilarItems.Count == 0
+            ? $"「{name}」里没有其它图片可比对"
+            : $"{name} · {result.Indexed} 张 · {result.ElapsedMs / 1000.0:0.0}s"
+              + (result.Truncated ? $"（仅前 {MaxScanFiles} 张）" : "");
+        StatusText = SimilarStatus;
+        LoadSimilarThumbnails();
+    }
+
+    public void FailSimilarSearch(string message)
+    {
+        SimilarBusy = false;
+        SimilarStatus = message;
+        StatusText = message;
+        OnPropertyChanged(nameof(SimilarHintVisible));
+        OnPropertyChanged(nameof(SimilarSummaryVisible));
+    }
+
+    /// <summary>结果缩略图逐张后台解码，先出文件名与相似度，图到位再补。</summary>
+    private void LoadSimilarThumbnails()
+    {
+        var items = SimilarItems.ToList();
+        _ = Task.Run(() =>
+        {
+            foreach (var it in items)
+            {
+                Bitmap? bmp = null;
+                try { bmp = ImageLoader.LoadThumbnail(it.Path, 160); }
+                catch { /* 单张失败留空 */ }
+                var item = it;
+                var b = bmp;
+                Dispatcher.UIThread.Post(() => item.Image = b);
+            }
+        });
+    }
+
+    /// <summary>点击相似图结果：本批内直接切过去；跨目录则把那个目录（以该图为首）装进来。</summary>
+    public async Task OpenSimilarAsync(SimilarItem item)
+    {
+        var idx = IndexOfPath(_files, item.Path);
+        if (idx >= 0) { await ShowImageAsync(idx); return; }
+
+        var dir = Path.GetDirectoryName(item.Path);
+        if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir))
+            LoadFolder(dir, item.Path);
+    }
+
     [RelayCommand]
     private async Task Prev() { if (ImageCount > 0) await ShowImageAsync((CurrentIndex - 1 + ImageCount) % ImageCount); }
-
     [RelayCommand]
     private async Task Next() { if (ImageCount > 0) await ShowImageAsync((CurrentIndex + 1) % ImageCount); }
 
@@ -1251,11 +1754,13 @@ public partial class MainViewModel : ObservableObject
     [RelayCommand]
     private void ToggleAnnotate() => AnnotateMode = !AnnotateMode;
 
-    /// <summary>Esc：优先退出对比 / 标注模式；已在看图模式则切换专注模式。</summary>
+    /// <summary>Esc：优先取消涂抹待命，再退出裁剪 / 对比 / 标注模式；已在看图模式则切换专注模式。</summary>
     [RelayCommand]
     private void Escape()
     {
-        if (VideoMode) ExitVideo();
+        if (InpaintPending) CancelInpaintPending();
+        else if (CropActive) CropActive = false;
+        else if (VideoMode) ExitVideo();
         else if (CompareActive) ExitCompare();
         else if (AnnotateMode) AnnotateMode = false;
         else ToggleUi();
@@ -1592,10 +2097,144 @@ public partial class MainViewModel : ObservableObject
     /// <summary>设置对话框改完归档目录后调用，刷新界面绑定。</summary>
     public void RefreshArchiveFolder() => OnPropertyChanged(nameof(ArchiveFolder));
 
-    /// <summary>OCR 插件路径（来自设置）。</summary>
-    public string OcrPluginPath => Settings.OcrPluginPath;
-    /// <summary>设置对话框改完 OCR 插件路径后刷新绑定。</summary>
-    public void RefreshOcrPluginPath() => OnPropertyChanged(nameof(OcrPluginPath));
+    // ---------- 外部插件 ----------
+    /// <summary>已发现的插件（含不可用的，便于设置页展示缺少可执行程序的条目）。</summary>
+    public ObservableCollection<PluginManifest> Plugins { get; } = new();
+    /// <summary>按功能拆分的模块列表（设置页「插件」页，每项 = 一个任务 + 它的模型）。</summary>
+    public ObservableCollection<PluginModule> PluginModules { get; } = new();
+    /// <summary>工具面板 / 设置页显示的一行插件状态。</summary>
+    public string PluginStatusText { get; private set; } = "正在扫描插件…";
+    /// <summary>插件状态悬停详情（插件名 / 缺失项）。</summary>
+    public string PluginStatusTip { get; private set; } = "";
+
+    // ---------- AI 插件运行时提示 ----------
+    /// <summary>是否正在执行 AI 插件（驱动画布遮罩，防重复点击）。</summary>
+    [ObservableProperty] private bool _pluginBusy;
+    /// <summary>插件空闲（供按钮 IsEnabled 绑定，避免 XAML 里写取反表达式）。</summary>
+    public bool PluginIdle => !PluginBusy;
+
+    partial void OnPluginBusyChanged(bool value) => OnPropertyChanged(nameof(PluginIdle));
+    /// <summary>运行中的阶段文字，如「正在生成蒙版…」。</summary>
+    [ObservableProperty] private string _pluginBusyText = "";
+    /// <summary>已用秒数（每秒刷新，告诉用户进程没卡死）。</summary>
+    [ObservableProperty] private int _pluginElapsedSeconds;
+    /// <summary>计时文案（分 / 秒）。</summary>
+    public string PluginElapsedText => PluginElapsedSeconds < 60
+        ? $"已用 {PluginElapsedSeconds} 秒"
+        : $"已用 {PluginElapsedSeconds / 60} 分 {PluginElapsedSeconds % 60} 秒";
+
+    partial void OnPluginElapsedSecondsChanged(int value)
+        => OnPropertyChanged(nameof(PluginElapsedText));
+
+    private DispatcherTimer? _pluginTimer;
+    private CancellationTokenSource? _pluginCts;
+
+    /// <summary>插件可取消的令牌；视图层执行插件时传入。</summary>
+    public CancellationToken PluginToken => _pluginCts?.Token ?? CancellationToken.None;
+
+    /// <summary>开始一次插件执行：点亮遮罩、起计时、建取消令牌。</summary>
+    public void BeginPlugin(string stageText)
+    {
+        if (PluginBusy) return;
+        _pluginCts = new CancellationTokenSource();
+        PluginBusy = true;
+        PluginBusyText = stageText;
+        PluginElapsedSeconds = 0;
+        _pluginTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+        _pluginTimer.Tick += (_, _) => PluginElapsedSeconds++;
+        _pluginTimer.Start();
+    }
+
+    /// <summary>更新运行阶段文字（生成蒙版 → 执行插件 → 完成）。</summary>
+    public void SetPluginStage(string text) => PluginBusyText = text;
+
+    /// <summary>结束插件执行：停计时、释放令牌、熄灭遮罩。</summary>
+    public void EndPlugin()
+    {
+        _pluginTimer?.Stop();
+        _pluginTimer = null;
+        _pluginCts?.Dispose();
+        _pluginCts = null;
+        PluginBusy = false;
+        PluginBusyText = "";
+    }
+
+    /// <summary>取消正在执行的插件（RunImageTaskAsync 收到令牌后会杀掉进程）。</summary>
+    [RelayCommand]
+    private void CancelPlugin() => _pluginCts?.Cancel();
+
+    // ---------- AI 涂抹删除：待命 → 涂抹 → 确认 ----------
+    /// <summary>是否处于「涂抹待命」：已切到画笔，等待用户涂完后点开始删除。</summary>
+    [ObservableProperty] private bool _inpaintPending;
+
+    public void RefreshPlugins()
+    {
+        var list = PluginManager.Discover(Settings.OcrPluginPath);
+        Plugins.Clear();
+        foreach (var p in list) Plugins.Add(p);
+
+        PluginModules.Clear();
+        foreach (var m in PluginManager.BuildModules(Settings.OcrPluginPath, list)) PluginModules.Add(m);
+
+        var available = list.Where(p => p.IsAvailable).ToList();
+        var missing = new List<string>();
+        foreach (var task in new[] { PluginTask.Ocr, PluginTask.Inpaint, PluginTask.Upscale, PluginTask.Restore, PluginTask.DetectFaces, PluginTask.DetectPlates })
+        {
+            if (!available.Any(p => p.Tasks.Contains(task)))
+                missing.Add(PluginManifest.TaskName(task));
+        }
+
+        PluginStatusText = available.Count == 0
+            ? "未发现插件"
+            : missing.Count == 0
+                ? $"{available.Count} 个插件 · {PluginModules.Count} 项就绪"
+                : $"缺少：{string.Join("、", missing)}";
+        PluginStatusTip = available.Count == 0
+            ? "把 plugin.json 与可执行文件放到 tools/plugins/ 下后重新扫描"
+            : $"插件：{string.Join("、", available.Select(p => p.Name))}"
+              + (missing.Count > 0 ? $"\n缺少：{string.Join("、", missing)}" : "");
+        OnPropertyChanged(nameof(PluginStatusText));
+        OnPropertyChanged(nameof(PluginStatusTip));
+    }
+
+    /// <summary>按任务查找第一个可用插件。</summary>
+    public PluginManifest? FindPlugin(PluginTask task)
+        => Plugins.FirstOrDefault(p => p.Tasks.Contains(task) && p.IsAvailable);
+
+    /// <summary>
+    /// 把检测结果（原图像素坐标）批量转成马赛克标注，加在当前图层并记一步历史。
+    /// 返回实际添加的数量；坐标为 0 或越界的框会被丢弃。
+    /// </summary>
+    public int AddAutoMasks(IEnumerable<(double X, double Y, double W, double H)> boxes, string label)
+    {
+        var disp = CurrentDisplay?.Size ?? default;
+        if (_current == null || disp.Width <= 0 || disp.Height <= 0) return 0;
+        var scale = _current.OriginalWidth / disp.Width;
+
+        var list = new List<Annotation>();
+        foreach (var b in boxes)
+        {
+            if (b.W <= 1 || b.H <= 1) continue;
+            var r = new Rect(b.X / scale, b.Y / scale, b.W / scale, b.H / scale);
+            // 边缘外扩一点，保证车牌 / 人脸边缘不漏
+            var pad = Math.Max(2, Math.Min(r.Width, r.Height) * 0.06);
+            r = new Rect(r.X - pad, r.Y - pad, r.Width + pad * 2, r.Height + pad * 2);
+            r = r.Intersect(new Rect(0, 0, disp.Width, disp.Height));
+            if (r.Width <= 1 || r.Height <= 1) continue;
+
+            list.Add(new MosaicAnnotation
+            {
+                X = r.X, Y = r.Y, W = r.Width, H = r.Height,
+                Strength = 14,
+            });
+        }
+
+        if (list.Count == 0) return 0;
+        _engine.AddAnnotations(list, $"自动打码 · {label} × {list.Count}");
+        NotifyLayersChanged();
+        SaveSidecar();
+        return list.Count;
+    }
 
     /// <summary>
     /// 把当前图片「剪切」到归档目录：先退出对比（避免引用即将失效的位图），
@@ -1664,6 +2303,7 @@ public partial class MainViewModel : ObservableObject
     /// <summary>由视图层选好对比图后调用：设置位图并进入对比模式，分割线复位为竖直居中。</summary>
     public void EnterCompare(Bitmap compareBitmap, string name)
     {
+        CropActive = false;
         CompareSource = compareBitmap;
         CompareName = name;
         CompareActive = true;
@@ -1671,6 +2311,73 @@ public partial class MainViewModel : ObservableObject
         CompareOffset = 0;
         CompareFlip = false;
         StatusText = $"对比模式：当前图 ↔ {name}  ·  拖动分割线中点的手柄平移，两端手柄旋转";
+    }
+
+    /// <summary>
+    /// AI 插件成功后：把结果图作为当前图打开，原图作为对比图，直接进入对比模式。
+    /// 结果图另存到了别的目录，这里按单文件方式打开（不影响原文件夹列表）。
+    /// </summary>
+    /// <param name="resultPath">插件输出文件。</param>
+    /// <param name="originalBitmap">处理前的显示位图，用作对比图。</param>
+    /// <param name="originalName">处理前的文件名。</param>
+    public async Task OpenResultAndCompareAsync(string resultPath, Bitmap originalBitmap, string originalName)
+    {
+        // 复制一份独立位图作对比图：原图仍由 ImageCache 管理，缓存淘汰会 Dispose 它的 Display，
+        // 对比槽不能持有那个引用。缩略图级上限即可（对比只用于屏幕显示）。
+        Bitmap compareCopy;
+        using (var ms = new MemoryStream())
+        {
+            originalBitmap.Save(ms, new PngBitmapEncoderOptions());
+            ms.Position = 0;
+            compareCopy = new Bitmap(ms);
+        }
+
+        var full = Path.GetFullPath(resultPath);
+        var dir = Path.GetDirectoryName(full);
+        if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir))
+        {
+            var files = Directory.EnumerateFiles(dir)
+                .Where(f => ImageExts.Contains(Path.GetExtension(f)))
+                .Select(Path.GetFullPath)
+                .OrderBy(f => f, Comparer<string>.Create(NaturalCompare))
+                .ToList();
+            if (!files.Contains(full, StringComparer.OrdinalIgnoreCase))
+                files.Add(full);
+            files.Sort(NaturalCompare);
+            var idx = files.FindIndex(f => string.Equals(f, full, StringComparison.OrdinalIgnoreCase));
+            _files = files;
+            FolderPath = dir;
+            ImageCount = files.Count;
+            BuildThumbnailsAsync();
+            await ShowImageAsync(idx);
+        }
+        else
+        {
+            _files = new List<string> { full };
+            FolderPath = "";
+            ImageCount = 1;
+            await ShowImageAsync(0);
+        }
+        EnterCompare(compareCopy, originalName);
+    }
+
+    /// <summary>进入 AI 涂抹待命：开标注模式 + 选画笔，等待用户在画布上涂抹。</summary>
+    public void BeginInpaintPending()
+    {
+        if (_current == null || VideoMode || CompareActive) return;
+        InpaintPending = true;
+        AnnotateMode = true;
+        CurrentTool = ToolType.Pen;
+        StrokeWidth = 30; // 宽笔画涂满物体；细线 LaMa 只能插值成「涂抹」痕迹
+        StatusText = "涂抹待命：画笔已调粗至 30，请涂满整个物体（不是画一条线），完成后点画布上方「开始 AI 删除」";
+    }
+
+    /// <summary>取消涂抹待命（保留已画的笔画，不强制清除）。</summary>
+    public void CancelInpaintPending()
+    {
+        if (!InpaintPending) return;
+        InpaintPending = false;
+        StatusText = FileName;
     }
 
     /// <summary>退出对比模式（不释放位图：可能再次进入，且由 GC 回收）。</summary>
@@ -1714,12 +2421,36 @@ public partial class MainViewModel : ObservableObject
     }
 
     [RelayCommand]
-    private void SelectTool(ToolType tool) => CurrentTool = tool;
+    private void SelectTool(ToolType tool)
+    {
+        CurrentTool = tool;
+        // 点左侧任一标注工具（非「选择」）即自动呼出右侧标注页，让粗细 / 颜色 / 强度 toolbar 立即可见。
+        // 「选择」工具保持纯看图，不弹面板。
+        if (tool != ToolType.Select && !VideoMode)
+        {
+            AnnotateMode = true;
+            PanelVisible = true;
+            PanelTabIndex = 0;
+        }
+    }
 
     // ---------- 标注 ----------
     public void AddAnnotation(Annotation a)
     {
         _engine.AddAnnotation(a);
+        BaseImageSelected = false;
+        NotifyLayersChanged();
+        SaveSidecar();
+    }
+
+    /// <summary>按 Id 找标注（含隐藏图层），供画布拖动 / 编辑定位。</summary>
+    public Annotation? FindAnnotation(Guid id)
+        => _engine.Layers.SelectMany(l => l.Items).FirstOrDefault(a => a.Id == id);
+
+    /// <summary>拖动结束 / 文字改完后记一步历史并保存侧车。</summary>
+    public void CommitAnnotationEdit(Guid id, string label)
+    {
+        _engine.CommitAnnotationEdit(id, label);
         NotifyLayersChanged();
         SaveSidecar();
     }
@@ -1734,7 +2465,15 @@ public partial class MainViewModel : ObservableObject
     [RelayCommand]
     private void JumpToHistory(int index) { _engine.JumpTo(index); NotifyLayersChanged(); SaveSidecar(); }
 
-    public void SelectLayer(int id) { _engine.CurrentLayerId = id; CurrentLayerId = id; }
+    public void SelectLayer(int id)
+    {
+        _engine.CurrentLayerId = id;
+        CurrentLayerId = id;
+        BaseImageSelected = false;
+    }
+
+    /// <summary>选中「原图」基底行：之后的拖动平移画布而不是移动标注。</summary>
+    public void SelectBaseImage() => BaseImageSelected = true;
 
     [RelayCommand]
     private void NewLayer()
@@ -1901,7 +2640,29 @@ public partial class MainViewModel : ObservableObject
         o.IcoBgColor = ExportIcoBgColor;
         o.IcoMaxSize = ExportIcoMaxSize;
         o.BakeAnnotations = ExportBake;
-        o.CropRect = null; // MVP 暂不提供裁剪 UI
+        o.Effect = ExportEffectIndex == 1 ? ExportEffect.PencilSketch : ExportEffect.None;
+        if (HasCrop)
+        {
+            o.CropRect = CropRect;
+            var (cw, ch) = GetCropOutputSize();
+            if (SelectedCropPreset is { IsIdPhoto: true } p)
+            {
+                o.TargetWidth = cw;
+                o.TargetHeight = ch;
+                o.Dpi = p.Dpi;
+                o.KeepAspect = false;
+            }
+            else if (o.Mode == ExportMode.Pixel)
+            {
+                o.TargetWidth = cw;
+                o.TargetHeight = ch;
+            }
+        }
+        else
+        {
+            o.CropRect = null;
+            o.Dpi = 0;
+        }
         // 烘焙当前视图变换：导出即「把旋转 / 翻转后的图另存为新文件」，关闭保存提示才有意义
         o.Rotation = (int)Math.Round(Rotation);
         o.FlipX = FlipX;

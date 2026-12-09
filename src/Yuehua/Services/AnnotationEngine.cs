@@ -114,6 +114,19 @@ public class AnnotationEngine
         Commit(label ?? ("添加 " + DescribeType(a)));
     }
 
+    /// <summary>批量添加标注（自动打码一次加多个马赛克），只记一步历史。</summary>
+    public void AddAnnotations(IEnumerable<Annotation> items, string label)
+    {
+        var list = items.ToList();
+        if (list.Count == 0) return;
+        foreach (var a in list)
+        {
+            a.LayerId = _currentLayerId;
+            CurrentLayer.Items.Add(a);
+        }
+        Commit(label);
+    }
+
     public void RemoveAnnotation(Guid id, string label = "删除标注")
     {
         foreach (var l in _layers)
@@ -122,6 +135,16 @@ public class AnnotationEngine
             if (it != null) { l.Items.Remove(it); break; }
         }
         Commit(label);
+    }
+
+    /// <summary>
+    /// 原地更新标注（拖动位置 / 改文字内容），记一步历史。
+    /// 调用方须在拖动过程中直接改好标注对象的属性，这里只负责把「最终状态」记为一步。
+    /// </summary>
+    public void CommitAnnotationEdit(Guid id, string label)
+    {
+        if (_layers.Any(l => l.Items.Any(a => a.Id == id)))
+            Commit(label);
     }
 
     public void ClearLayer(int layerId, string label = "清空图层")
