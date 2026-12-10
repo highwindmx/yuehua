@@ -25,6 +25,13 @@ public enum ToolType
     Select, Rectangle, Ellipse, Arrow, Line, Text, Pen, Mosaic, Blur,
 }
 
+/// <summary>选择工具手势：框选（标注编辑）/ 手型（平移画布）。</summary>
+public enum SelectGesture
+{
+    Marquee,
+    Pan,
+}
+
 public enum ScaleMode
 {
     Uniform, // 适应窗口（保持比例）
@@ -156,6 +163,25 @@ public partial class MainViewModel : ObservableObject
 
     [ObservableProperty] private ToolType _currentTool = ToolType.Select;
 
+    /// <summary>选择工具手势：默认手型（与「原图」默认选中一致）；框选用于标注编辑。</summary>
+    [ObservableProperty] private SelectGesture _selectGesture = SelectGesture.Pan;
+
+    public bool IsSelectTool => CurrentTool == ToolType.Select;
+    public bool IsSelectPan => SelectGesture == SelectGesture.Pan;
+    public bool IsSelectMarquee => SelectGesture == SelectGesture.Marquee;
+
+    partial void OnSelectGestureChanged(SelectGesture value)
+    {
+        OnPropertyChanged(nameof(IsSelectPan));
+        OnPropertyChanged(nameof(IsSelectMarquee));
+    }
+
+    // 选中「原图」= 拖动平移：手势跟着切到手型，避免「原图高亮却还是框选」的矛盾状态
+    partial void OnBaseImageSelectedChanged(bool value)
+    {
+        if (value) SelectGesture = SelectGesture.Pan;
+    }
+
     // ---------- 画布属性条：右键工具显隐，贴在对应工具右侧 ----------
     /// <summary>属性条是否展开（右键工具切换显隐；默认收起，避免常驻挡画面）。</summary>
     [ObservableProperty] private bool _propertyBarVisible;
@@ -206,6 +232,28 @@ public partial class MainViewModel : ObservableObject
     public bool IsTextContextVisible => IsTextTool || HasSelectedText;
     /// <summary>线宽对文字无效：文字工具下、或选中文字时隐藏线宽行。</summary>
     public bool IsNotTextContext => !IsTextContextVisible;
+    /// <summary>线宽只对绘制类工具有意义：选择 / 马赛克 / 模糊都没有线宽。</summary>
+    public bool ShowStrokeRow => CurrentTool is not (ToolType.Select or ToolType.Mosaic or ToolType.Blur) && IsNotTextContext;
+
+    /// <summary>颜色只对会落色的工具有意义：选择 / 马赛克 / 模糊都不需要。</summary>
+    public bool ShowColorRow => CurrentTool is not (ToolType.Select or ToolType.Mosaic or ToolType.Blur);
+
+    // ---------- 字距 / 行距以「字号的百分比」呈现 ----------
+    // 排版 API 的字距单位是像素，直接给 0~20 的滑条会让大字/小字的观感差异极大；
+    // 这里统一换算成相对字号的百分比，间距始终跟随「字号」缩放。
+    /// <summary>字距（% 字号）：-10% ~ 30%，0 = 字体默认。</summary>
+    public double TextLetterSpacingPercent
+    {
+        get => TextFontSize > 0 ? TextLetterSpacing / TextFontSize * 100 : 0;
+        set => TextLetterSpacing = Math.Round(Math.Clamp(value, -10, 30) / 100 * TextFontSize, 2);
+    }
+
+    /// <summary>行距（% 字号）：125% ≈ 单倍行距（默认值）。</summary>
+    public double TextLineSpacingPercent
+    {
+        get => TextLineHeightScale * 100;
+        set => TextLineHeightScale = Math.Round(Math.Clamp(value, 80, 200) / 100, 3);
+    }
 
     private IReadOnlyList<string>? _systemFonts;
     /// <summary>系统字体族名列表（懒加载，避免拖慢启动）。</summary>
@@ -320,6 +368,35 @@ public partial class MainViewModel : ObservableObject
     /// 视频模式下同样按 hover 折叠，折叠后 Row 高 0，视频区域自动铺到窗口最顶端。
     /// </summary>
     public bool TopChromeVisible => !VideoMode || VideoChromePeek;
+
+    /// <summary>标题栏中间的工具条：视频模式让位给居中片名（「用系统播放器打开」移入画面右键菜单）。</summary>
+    public bool TopToolbarVisible => UiVisible && !VideoMode;
+
+    /// <summary>视频片名在标题栏的最大宽度：给两侧品牌与窗口按钮留出空间。</summary>
+    public double VideoNameMaxWidth => Math.Clamp(WindowContentWidth - 280, 120, 420);
+
+    /// <summary>视频片名：过长时中段省略、保留扩展名，完整文件名由 ToolTip 显示。</summary>
+    public string VideoNameDisplay
+    {
+        get
+        {
+            if (string.IsNullOrEmpty(VideoName)) return "";
+            // 12px 字体下中文约 12px / 英文约 7px，取 9px 作为折中估算
+            var budget = Math.Clamp((int)(VideoNameMaxWidth / 9), 8, 46);
+            if (VideoName.Length <= budget) return VideoName;
+
+            var ext = Path.GetExtension(VideoName);
+            var stem = Path.GetFileNameWithoutExtension(VideoName);
+            var keep = Math.Max(3, budget - ext.Length - 1);   // 省略号占 1 字
+            var head = Math.Max(2, keep * 2 / 3);
+            var tail = Math.Max(0, keep - head);
+            var front = stem.Substring(0, Math.Min(head, stem.Length));
+            var back = tail > 0 && stem.Length > head
+                ? stem.Substring(stem.Length - Math.Min(tail, stem.Length - head))
+                : "";
+            return front + "…" + back + ext;
+        }
+    }
 
     /// <summary>视频模式下的「控制条临时升起」状态，由视图层的鼠标位置轮询驱动。</summary>
     [ObservableProperty] private bool _videoChromePeek;
@@ -640,7 +717,12 @@ public partial class MainViewModel : ObservableObject
     [ObservableProperty] private double _windowContentWidth = 1100;
 
     partial void OnIsNarrowWindowChanged(bool value) => OnPropertyChanged(nameof(PanelWidthEffective));
-    partial void OnWindowContentWidthChanged(double value) => OnPropertyChanged(nameof(PanelWidthEffective));
+    partial void OnWindowContentWidthChanged(double value)
+    {
+        OnPropertyChanged(nameof(PanelWidthEffective));
+        OnPropertyChanged(nameof(VideoNameMaxWidth));
+        OnPropertyChanged(nameof(VideoNameDisplay));
+    }
 
     /// <summary>窄窗下把侧栏压到「窗口宽 - 48」，至少留 220 给画布。</summary>
     public double PanelWidthEffective => IsNarrowWindow
@@ -1117,16 +1199,31 @@ public partial class MainViewModel : ObservableObject
         OnPropertyChanged(nameof(IsTextTool));
         OnPropertyChanged(nameof(IsTextContextVisible));
         OnPropertyChanged(nameof(IsNotTextContext));
+        OnPropertyChanged(nameof(ShowStrokeRow));
+        OnPropertyChanged(nameof(ShowColorRow));
+        OnPropertyChanged(nameof(IsSelectTool));
         // 切走工具就清掉文字选中，避免在别的工具下误改上一次选中的文字
         if (value != ToolType.Text) SelectedTextId = null;
     }
 
     partial void OnTextFontFamilyChanged(string value) => ApplyTextPropsToSelection();
-    partial void OnTextFontSizeChanged(double value) => ApplyTextPropsToSelection();
+    partial void OnTextFontSizeChanged(double value)
+    {
+        ApplyTextPropsToSelection();
+        OnPropertyChanged(nameof(TextLetterSpacingPercent));
+    }
     partial void OnTextBoldChanged(bool value) => ApplyTextPropsToSelection();
     partial void OnTextItalicChanged(bool value) => ApplyTextPropsToSelection();
-    partial void OnTextLetterSpacingChanged(double value) => ApplyTextPropsToSelection();
-    partial void OnTextLineHeightScaleChanged(double value) => ApplyTextPropsToSelection();
+    partial void OnTextLetterSpacingChanged(double value)
+    {
+        ApplyTextPropsToSelection();
+        OnPropertyChanged(nameof(TextLetterSpacingPercent));
+    }
+    partial void OnTextLineHeightScaleChanged(double value)
+    {
+        ApplyTextPropsToSelection();
+        OnPropertyChanged(nameof(TextLineSpacingPercent));
+    }
     partial void OnTextAlignChanged(TextAlignment value)
     {
         OnPropertyChanged(nameof(IsTextAlignLeft));
@@ -1151,6 +1248,7 @@ public partial class MainViewModel : ObservableObject
         OnPropertyChanged(nameof(PanelChromeVisible));
         OnPropertyChanged(nameof(BottomChromeVisible));
         OnPropertyChanged(nameof(EmptyCanvasVisible));
+        OnPropertyChanged(nameof(TopToolbarVisible));
     }
 
     partial void OnPanelVisibleChanged(bool value)
@@ -1774,6 +1872,8 @@ public partial class MainViewModel : ObservableObject
     /// <summary>当前视频文件名。</summary>
     [ObservableProperty] private string _videoName = "";
 
+    partial void OnVideoNameChanged(string value) => OnPropertyChanged(nameof(VideoNameDisplay));
+
     // ----- 播放状态（由视图层订阅播放器事件回写，驱动底部视频工具条） -----
     /// <summary>当前是否正在播放（决定按钮显示播放还是暂停图标）。</summary>
     [ObservableProperty] private bool _videoIsPlaying;
@@ -1866,6 +1966,7 @@ public partial class MainViewModel : ObservableObject
         OnPropertyChanged(nameof(ThumbsBarVisible));
         OnPropertyChanged(nameof(BottomChromeVisible));
         OnPropertyChanged(nameof(TopChromeVisible));
+        OnPropertyChanged(nameof(TopToolbarVisible));
         OnPropertyChanged(nameof(EmptyCanvasVisible));
         // 进视频先给 2 秒提示：控制条从底部升起，够用户看清快捷键与播放控制，
         // 之后随鼠标离开自动收起，进入纯画面状态。

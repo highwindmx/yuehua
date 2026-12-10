@@ -55,6 +55,19 @@
           <SolidColorBrush x:Key="YhOnAccent" Color="#FFFFFF"/>
         </ResourceDictionary>
       </ResourceDictionary.ThemeDictionaries>
+
+      <!-- ============ 滑条统一紧凑度量 ============
+           Fluent 的 Slider 模板把内容放在「上 15 / 中间 Auto / 下 15」三行里（tkbar 留白），
+           所以控件本体永远比轨道高 30px，塞进 24~30px 的行只能靠负偏移硬顶，一压就露头。
+           这里直接改模板吃的资源，让三行高度可控：
+             HorizontalHeight    模板最小高（拖动区）
+             Pre/PostContentMargin  上下留白 —— 与 thumb 高度之和必须等于目标行高
+           取值 5 + 14 + 5 = 24：thumb 14 居中落在 24px 行正中，不再需要任何抵消。 -->
+      <x:Double x:Key="SliderHorizontalHeight">24</x:Double>
+      <x:Double x:Key="SliderHorizontalThumbHeight">14</x:Double>
+      <x:Double x:Key="SliderHorizontalThumbWidth">14</x:Double>
+      <GridLength x:Key="SliderPreContentMargin">5</GridLength>
+      <GridLength x:Key="SliderPostContentMargin">5</GridLength>
     </ResourceDictionary>
   </Styles.Resources>
 

@@ -109,6 +109,14 @@ public class ImageView : Control
     public static readonly StyledProperty<Annotation?> SelectedAnnotationProperty =
         AvaloniaProperty.Register<ImageView, Annotation?>(nameof(SelectedAnnotation));
 
+    /// <summary>框选出的多个标注：绘制虚线框并支持整体拖动。为空时回退到 SelectedAnnotation。</summary>
+    public static readonly StyledProperty<IReadOnlyList<Annotation>?> SelectedAnnotationsProperty =
+        AvaloniaProperty.Register<ImageView, IReadOnlyList<Annotation>?>(nameof(SelectedAnnotations));
+
+    /// <summary>框选橡皮筋矩形（屏幕坐标）；null = 当前没有正在拉的选框。</summary>
+    public static readonly StyledProperty<Rect?> MarqueeRectProperty =
+        AvaloniaProperty.Register<ImageView, Rect?>(nameof(MarqueeRect));
+
     public static readonly StyledProperty<double> PenCursorStrokeWidthProperty =
         AvaloniaProperty.Register<ImageView, double>(nameof(PenCursorStrokeWidth), 3.0);
 
@@ -137,6 +145,8 @@ public class ImageView : Control
     public double CropAspect { get => GetValue(CropAspectProperty); set => SetValue(CropAspectProperty, value); }
 
     public Annotation? SelectedAnnotation { get => GetValue(SelectedAnnotationProperty); set => SetValue(SelectedAnnotationProperty, value); }
+    public IReadOnlyList<Annotation>? SelectedAnnotations { get => GetValue(SelectedAnnotationsProperty); set => SetValue(SelectedAnnotationsProperty, value); }
+    public Rect? MarqueeRect { get => GetValue(MarqueeRectProperty); set => SetValue(MarqueeRectProperty, value); }
     public bool PenCursorVisible { get => GetValue(PenCursorVisibleProperty); set => SetValue(PenCursorVisibleProperty, value); }
     public Point? PenCursorPos { get => GetValue(PenCursorPosProperty); set => SetValue(PenCursorPosProperty, value); }
     public double PenCursorStrokeWidth { get => GetValue(PenCursorStrokeWidthProperty); set => SetValue(PenCursorStrokeWidthProperty, value); }
@@ -180,6 +190,7 @@ public class ImageView : Control
             || e.Property == CropActiveProperty || e.Property == CropRectProperty
             || e.Property == CropAspectProperty
             || e.Property == SelectedAnnotationProperty
+            || e.Property == SelectedAnnotationsProperty || e.Property == MarqueeRectProperty
             || e.Property == PenCursorVisibleProperty || e.Property == PenCursorPosProperty
             || e.Property == PenCursorStrokeWidthProperty)
         {
@@ -259,6 +270,7 @@ public class ImageView : Control
         else
         {
             DrawSelection(context, m);
+            DrawMarquee(context);
         }
 
         // 画笔光标：只在标注模式（画笔）下由视图层置 PenCursorVisible，画在内容之上。
@@ -274,19 +286,41 @@ public class ImageView : Control
     /// <summary>选中标注的虚线包围框（文档空间绘制，线宽按缩放反算，屏幕观感恒定 1.5px）。</summary>
     private void DrawSelection(DrawingContext context, Matrix m)
     {
-        if (SelectedAnnotation is not { } sel) return;
+        IReadOnlyList<Annotation>? items = SelectedAnnotations is { Count: > 0 } multi
+            ? multi
+            : SelectedAnnotation is { } one ? new[] { one } : null;
+        if (items == null) return;
+
         var s = Math.Max(ActualScale, 1e-4);
-        var b = sel.Bounds;
-        var pad = 3 / s;
-        var w = Math.Max(b.Width, 4) + pad * 2;
-        var h = Math.Max(b.Height, 4) + pad * 2;
-        var r = new Rect(b.X - pad, b.Y - pad, w, h);
         var pen = new Pen(SelectionBrush, 1.4 / s)
         {
             DashStyle = new DashStyle(new double[] { 5, 4 }, 0),
         };
         using (context.PushTransform(m))
-            context.DrawRectangle(null, pen, r, 3 / s, 3 / s);
+        {
+            foreach (var sel in items)
+            {
+                var b = sel.Bounds;
+                var pad = 3 / s;
+                var w = Math.Max(b.Width, 4) + pad * 2;
+                var h = Math.Max(b.Height, 4) + pad * 2;
+                var r = new Rect(b.X - pad, b.Y - pad, w, h);
+                context.DrawRectangle(null, pen, r, 3 / s, 3 / s);
+            }
+        }
+    }
+
+    private static readonly IBrush MarqueeFill = new SolidColorBrush(Color.FromArgb(28, 90, 170, 255));
+
+    /// <summary>框选橡皮筋（屏幕坐标，不随图像变换）。</summary>
+    private void DrawMarquee(DrawingContext context)
+    {
+        if (MarqueeRect is not { } r || r.Width < 0.5 || r.Height < 0.5) return;
+        var pen = new Pen(SelectionBrush, 1.2)
+        {
+            DashStyle = new DashStyle(new double[] { 4, 3 }, 0),
+        };
+        context.DrawRectangle(MarqueeFill, pen, r);
     }
 
     private static readonly IBrush PenCursorFill = new SolidColorBrush(Color.FromArgb(35, 255, 255, 255));
@@ -722,6 +756,43 @@ public class ImageView : Control
             if (best != null) break;
         }
         return best;
+    }
+
+    /// <summary>
+    /// 框选命中：返回屏幕矩形内（包围盒相交）的全部标注，用于「选择」工具的框选形态。
+    /// 包围盒先按显示矩阵投到屏幕再比较，旋转 / 翻转下同样成立。
+    /// </summary>
+    public IReadOnlyList<Annotation> HitTestAnnotations(Rect screenRect)
+    {
+        if (Source == null || Layers == null) return Array.Empty<Annotation>();
+        if (screenRect.Width < 1 || screenRect.Height < 1) return Array.Empty<Annotation>();
+
+        var m = ComputeMatrix(CanvasW, CanvasH);
+        var result = new List<Annotation>();
+        foreach (var layer in Layers)
+        {
+            if (!layer.Visible) continue;
+            foreach (var a in layer.Items)
+            {
+                var b = a.Bounds;
+                if (b.Width <= 0 && b.Height <= 0) continue;
+                var p0 = m.Transform(new Point(b.X, b.Y));
+                var p1 = m.Transform(new Point(b.Right, b.Y));
+                var p2 = m.Transform(new Point(b.Right, b.Bottom));
+                var p3 = m.Transform(new Point(b.X, b.Bottom));
+                var minX = Math.Min(Math.Min(p0.X, p1.X), Math.Min(p2.X, p3.X));
+                var minY = Math.Min(Math.Min(p0.Y, p1.Y), Math.Min(p2.Y, p3.Y));
+                var maxX = Math.Max(Math.Max(p0.X, p1.X), Math.Max(p2.X, p3.X));
+                var maxY = Math.Max(Math.Max(p0.Y, p1.Y), Math.Max(p2.Y, p3.Y));
+                // 水平 / 竖直直线的包围盒宽或高为 0，外扩 3px 才能被框选命中
+                const double pad = 3;
+                var bounds = new Rect(minX - pad, minY - pad,
+                    maxX - minX + pad * 2, maxY - minY + pad * 2);
+                if (bounds.Intersects(screenRect))
+                    result.Add(a);
+            }
+        }
+        return result;
     }
 
     /// <summary>命中检测：屏幕坐标下哪个手柄被按下（中点优先）。</summary>

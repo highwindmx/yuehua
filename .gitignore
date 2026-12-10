@@ -27,6 +27,10 @@ tools/plugins/models/
 # 本地隔离区（临时探针 / 待复核文件，不入库）
 archive/
 
+# 一次性 UI / 几何探针（截图、日志与源码均本地保留，不入库）
+tools/geometry-probe/
+tools/ui-shot/
+
 # OS / 编辑器
 .DS_Store
 Thumbs.db

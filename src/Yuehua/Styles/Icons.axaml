@@ -76,6 +76,10 @@
 
   <!-- ============ 标注工具 ============ -->
   <StreamGeometry x:Key="ic_cursor">M6 3 L6 17.6 L9.4 14.3 L11.9 19.9 L14.3 18.9 L11.9 13.7 L16.6 13.5 Z</StreamGeometry>
+  <!-- 手型：张开的手掌，表示拖动平移画布 -->
+  <StreamGeometry x:Key="ic_hand">M7.5 11.4 V6.9 a1.4 1.4 0 0 1 2.8 0 v3 M10.3 9.8 V5.6 a1.4 1.4 0 0 1 2.8 0 v4.2 M13.1 9.9 V7 a1.4 1.4 0 0 1 2.8 0 v6 c0 4 -2.4 6.6 -5.8 6.6 c-2.6 0 -4.3 -1.3 -5.2 -3.4 l-1.7 -4 a1.5 1.5 0 0 1 2.7 -1.2 l1.6 2.2</StreamGeometry>
+  <!-- 框选：四角取景框 + 内部小方块 -->
+  <StreamGeometry x:Key="ic_marquee">M4.5 8.5 V5.5 a1 1 0 0 1 1 -1 h3 M15.5 4.5 h3 a1 1 0 0 1 1 1 v3 M20.5 15.5 v3 a1 1 0 0 1 -1 1 h-3 M8.5 19.5 h-3 a1 1 0 0 1 -1 -1 v-3 M9.5 12 L14.5 12</StreamGeometry>
   <StreamGeometry x:Key="ic_rect">M4.5 5.5 L19.5 5.5 L19.5 18.5 L4.5 18.5 Z</StreamGeometry>
   <StreamGeometry x:Key="ic_ellipse">M4.5 12 A7.5 6.5 0 1 0 19.5 12 A7.5 6.5 0 1 0 4.5 12 Z</StreamGeometry>
   <StreamGeometry x:Key="ic_line">M4.5 19.5 L19.5 4.5</StreamGeometry>

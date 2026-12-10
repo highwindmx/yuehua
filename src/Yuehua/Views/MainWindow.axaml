@@ -1,4 +1,4 @@
-﻿<Window xmlns="https://github.com/avaloniaui"
+<Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:vm="clr-namespace:Yuehua.ViewModels"
         xmlns:models="clr-namespace:Yuehua.Models"
@@ -106,8 +106,6 @@
                     Margin="10,0,4,0" Spacing="7">
           <Image x:Name="BrandIcon" Width="17" Height="17"/>
           <TextBlock Text="阅画" FontWeight="SemiBold" FontSize="12.5" VerticalAlignment="Center"/>
-          <TextBlock Text="{Binding FileName}" Classes="dim" VerticalAlignment="Center"
-                     MaxWidth="420" TextTrimming="CharacterEllipsis"/>
           <!-- A1：张数胶囊。看图时最关心的「第几张 / 共几张」上移到视线起点，底栏不再重复。 -->
           <Border IsVisible="{Binding HasPositionBadge}" VerticalAlignment="Center"
                   CornerRadius="8" Padding="6,2" Background="{DynamicResource YhHover}"
@@ -117,17 +115,10 @@
         </StackPanel>
 
         <!-- 顶部工具条（已并入标题栏：文件 / 导航 / 标注 / 视图开关）。专注模式下隐藏，仅留品牌与窗口控制 -->
-        <ScrollViewer Grid.Column="1" IsVisible="{Binding UiVisible}"
+        <ScrollViewer Grid.Column="1" IsVisible="{Binding TopToolbarVisible}"
                       HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
           <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Spacing="1" Margin="6,0">
-            <!-- 视频专属：用系统播放器打开（原「更多」Flyout 折叠项，改为顶部常驻） -->
-            <StackPanel Orientation="Horizontal" Spacing="1" IsVisible="{Binding VideoMode}">
-              <Button Classes="tb" Click="OnVideoOpenExternal" ToolTip.Tip="用系统播放器打开（内嵌解码不兼容时的出口）">
-                <Path Classes="icon" Data="{StaticResource ic_external}"/>
-              </Button>
-              <Rectangle Classes="sep"/>
-            </StackPanel>
-            <!-- 图像专属：打开图片 / 打开文件夹 / 另存为。视频模式下整组隐藏（它们对视频没有意义） -->
+            <!-- 图像专属：打开图片 / 打开文件夹 / 另存为。视频模式整条工具区让位给居中片名 -->
             <StackPanel Orientation="Horizontal" Spacing="1" IsVisible="{Binding IsImageMode}">
               <Button Classes="tb" ToolTip.Tip="打开图片" Click="OnOpenFile">
                 <Path Classes="icon" Data="{StaticResource ic_open}"/>
@@ -192,6 +183,18 @@
             <Path Classes="icon win" Data="{StaticResource ic_close}"/>
           </Button>
         </StackPanel>
+
+        <!-- 视频模式：片名居中。中间工具条此时收起，避免窄窗口下互相遮挡；
+             过长时中段省略并保留扩展名（规则见 MainViewModel.VideoNameDisplay），悬停看全称。 -->
+        <Border Grid.Column="0" Grid.ColumnSpan="3" IsVisible="{Binding VideoMode}"
+                HorizontalAlignment="Center" VerticalAlignment="Center"
+                MaxWidth="{Binding VideoNameMaxWidth}" CornerRadius="6"
+                Background="{DynamicResource YhToastBack}" Padding="9,3"
+                ToolTip.Tip="{Binding VideoName}">
+          <TextBlock Text="{Binding VideoNameDisplay}" FontSize="12" FontWeight="SemiBold"
+                     Foreground="{DynamicResource YhToastFore}" HorizontalAlignment="Center"
+                     TextTrimming="CharacterEllipsis"/>
+        </Border>
       </Grid>
     </Border>
 
@@ -234,18 +237,12 @@
                 <MenuItem Header="恢复正常速度  1.0×" Click="OnVideoMenuSpeedReset"
                           IsEnabled="{Binding !VideoSpeedIsNormal}"/>
                 <Separator/>
+                <MenuItem Header="用系统播放器打开" Click="OnVideoOpenExternal"
+                          ToolTip.Tip="内嵌解码不兼容时的出口"/>
                 <MenuItem Header="退出播放  Esc" Command="{Binding ExitVideoCommand}"/>
               </ContextMenu>
             </Border.ContextMenu>
           </Border>
-          <!-- B1 文件名角标：顶栏在视频模式折叠，控制条升起时把片名补回左上角 -->
-          <Border IsVisible="{Binding VideoChromePeek}" IsHitTestVisible="False"
-                  HorizontalAlignment="Left" VerticalAlignment="Top" Margin="12,10,0,0"
-                  CornerRadius="6" Background="{DynamicResource YhToastBack}" Padding="9,5">
-            <TextBlock Text="{Binding VideoName}" FontSize="12" MaxWidth="360"
-                       Foreground="{DynamicResource YhToastFore}" TextTrimming="CharacterEllipsis"/>
-          </Border>
-
           <!-- 变速提示：画面顶部浮出「1.4×」，1.1 秒后自动消失，不挡点击 -->
           <Border IsVisible="{Binding VideoSpeedToastVisible}" IsHitTestVisible="False"
                   HorizontalAlignment="Center" VerticalAlignment="Top" Margin="0,26,0,0"
@@ -325,62 +322,28 @@
               </StackPanel>
             </Border>
 
-            <!-- A3：按「选择 / 形状 / 笔刷与效果」分三组，组首用单字标签占位，
-                 不撑宽工具箱（仍是一个拇指宽的竖条），扫描成本比 9 个平铺低。 -->
-            <TextBlock Text="选" Classes="dim" FontSize="11" HorizontalAlignment="Center" Margin="0,1,0,0"/>
+            <!-- A3：按「选择 / 画笔+文字 / 形状 / 效果」分组，组间只用 1px 分隔线；
+                 工具名靠 ToolTip 表达，竖条保持一个拇指宽。 -->
             <views:ToolButton Tool="Select"    ToolTip.Tip="选择 / 平移 · 右键属性" Command="{Binding SelectToolCommand}" CommandParameter="{x:Static vm:ToolType.Select}" PointerPressed="OnToolPointerPressed"><Path Classes="icon" Data="{StaticResource ic_cursor}"/></views:ToolButton>
 
             <Rectangle Height="1" Fill="{DynamicResource YhBorder}" Margin="4,4"/>
-            <TextBlock Text="形" Classes="dim" FontSize="11" HorizontalAlignment="Center"/>
+            <views:ToolButton Tool="Pen"       ToolTip.Tip="画笔 · 右键属性"   Command="{Binding SelectToolCommand}" CommandParameter="{x:Static vm:ToolType.Pen}" PointerPressed="OnToolPointerPressed"><Path Classes="icon" Data="{StaticResource ic_pen}"/></views:ToolButton>
+            <views:ToolButton Tool="Text"      ToolTip.Tip="文字 · 右键属性"   Command="{Binding SelectToolCommand}" CommandParameter="{x:Static vm:ToolType.Text}" PointerPressed="OnToolPointerPressed"><Path Classes="icon" Data="{StaticResource ic_text}"/></views:ToolButton>
+
+            <Rectangle Height="1" Fill="{DynamicResource YhBorder}" Margin="4,4"/>
             <views:ToolButton Tool="Rectangle" ToolTip.Tip="矩形 · 右键属性"   Command="{Binding SelectToolCommand}" CommandParameter="{x:Static vm:ToolType.Rectangle}" PointerPressed="OnToolPointerPressed"><Path Classes="icon" Data="{StaticResource ic_rect}"/></views:ToolButton>
             <views:ToolButton Tool="Ellipse"   ToolTip.Tip="椭圆 · 右键属性"   Command="{Binding SelectToolCommand}" CommandParameter="{x:Static vm:ToolType.Ellipse}" PointerPressed="OnToolPointerPressed"><Path Classes="icon" Data="{StaticResource ic_ellipse}"/></views:ToolButton>
             <views:ToolButton Tool="Arrow"     ToolTip.Tip="箭头 · 右键属性"   Command="{Binding SelectToolCommand}" CommandParameter="{x:Static vm:ToolType.Arrow}" PointerPressed="OnToolPointerPressed"><Path Classes="icon" Data="{StaticResource ic_arrow}"/></views:ToolButton>
             <views:ToolButton Tool="Line"      ToolTip.Tip="直线 · 右键属性"   Command="{Binding SelectToolCommand}" CommandParameter="{x:Static vm:ToolType.Line}" PointerPressed="OnToolPointerPressed"><Path Classes="icon" Data="{StaticResource ic_line}"/></views:ToolButton>
-            <views:ToolButton Tool="Text"      ToolTip.Tip="文字 · 右键属性"   Command="{Binding SelectToolCommand}" CommandParameter="{x:Static vm:ToolType.Text}" PointerPressed="OnToolPointerPressed"><Path Classes="icon" Data="{StaticResource ic_text}"/></views:ToolButton>
 
             <Rectangle Height="1" Fill="{DynamicResource YhBorder}" Margin="4,4"/>
-            <TextBlock Text="效" Classes="dim" FontSize="11" HorizontalAlignment="Center"/>
-            <views:ToolButton Tool="Pen"       ToolTip.Tip="画笔 · 右键属性"   Command="{Binding SelectToolCommand}" CommandParameter="{x:Static vm:ToolType.Pen}" PointerPressed="OnToolPointerPressed"><Path Classes="icon" Data="{StaticResource ic_pen}"/></views:ToolButton>
             <views:ToolButton Tool="Mosaic"    ToolTip.Tip="马赛克 · 右键属性" Command="{Binding SelectToolCommand}" CommandParameter="{x:Static vm:ToolType.Mosaic}" PointerPressed="OnToolPointerPressed"><Path Classes="icon" Data="{StaticResource ic_mosaic}"/></views:ToolButton>
             <views:ToolButton Tool="Blur"      ToolTip.Tip="模糊 · 右键属性"   Command="{Binding SelectToolCommand}" CommandParameter="{x:Static vm:ToolType.Blur}" PointerPressed="OnToolPointerPressed"><Path Classes="icon" Data="{StaticResource ic_blur}"/></views:ToolButton>
-
-            <Rectangle Height="1" Fill="{DynamicResource YhBorder}" Margin="4,4"/>
-
-            <Button x:Name="ColorChip" Classes="mini" Width="30" Height="28" ToolTip.Tip="标注颜色">
-              <Border Width="18" Height="18" CornerRadius="4"
-                      Background="{Binding CurrentColorBrush}"
-                      BorderBrush="{DynamicResource YhBorder}" BorderThickness="1"/>
-              <Button.Flyout>
-                <Flyout Placement="RightEdgeAlignedTop">
-                  <!-- 自绘紧凑调色盘：色域 + 色相条 + Alpha 条 + HEX（约 190×196，面积约官方 ColorView 的 1/3）。
-                       颜色仍以 #AARRGGBB 字符串存在 VM（CurrentColor），此处经 CurrentColorValue 桥接。 -->
-                  <StackPanel Width="190" Spacing="6" Margin="2">
-                    <views:ColorPad Width="190" Height="196"
-                                    Color="{Binding CurrentColorValue, Mode=TwoWay}"/>
-                    <Grid ColumnDefinitions="24,*,Auto" ColumnSpacing="6">
-                      <Border Grid.Column="0" Width="24" Height="24" CornerRadius="4"
-                              Background="{Binding CurrentColorBrush}"
-                              BorderBrush="{DynamicResource YhBorder}" BorderThickness="1"/>
-                      <TextBox Grid.Column="1" x:Name="ColorHexBox" Height="24" FontSize="11"
-                               VerticalContentAlignment="Center" Padding="6,0"
-                               PlaceholderText="#RRGGBB"
-                               Text="{Binding CurrentColorHex, Mode=OneWay}"
-                               KeyDown="OnColorHexKeyDown" LostFocus="OnColorHexLostFocus"
-                               ToolTip.Tip="支持 #RGB / #RRGGBB / #AARRGGBB，回车应用"/>
-                      <TextBlock Grid.Column="2" Classes="dim" FontSize="10.5"
-                                 VerticalAlignment="Center" MinWidth="30"
-                                 Text="{Binding CurrentColorAlphaText}"
-                                 ToolTip.Tip="不透明度（拖 Alpha 条调整）"/>
-                    </Grid>
-                  </StackPanel>
-                </Flyout>
-              </Button.Flyout>
-            </Button>
           </StackPanel>
         </Border>
 
         <!-- ====== 标注属性条：默认隐藏，右键左侧任一工具显隐并贴到该工具右侧 ====== -->
-        <Border x:Name="PropertyBar" Classes="floatpanel" Padding="9,8"
+        <Border x:Name="PropertyBar" Classes="floatpanel" Padding="9,6"
                 IsVisible="{Binding PropertyBarVisible}"
                 CornerRadius="10" BoxShadow="{Binding ToolboxShadow}"
                 BorderThickness="1" Opacity="{Binding ToolboxOpacity}"
@@ -391,12 +354,68 @@
               <DoubleTransition Property="Opacity" Duration="{Binding FadeDuration}"/>
             </Transitions>
           </Border.Transitions>
-          <StackPanel Width="216" Spacing="8">
+          <!-- 极矮窗口放不下时改为内部滚动（MaxHeight 由 code-behind 按画布行高度设置），
+               默认行数下 ScrollViewer 不产生任何可见变化。 -->
+          <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                        Padding="0,0,2,0">
+            <StackPanel Width="216" Spacing="5">
+            <!-- 颜色：与其它属性一起放进右键属性条，不再常驻左侧工具箱 -->
+            <Grid ColumnDefinitions="48,*" ColumnSpacing="6" IsVisible="{Binding ShowColorRow}">
+              <TextBlock Grid.Column="0" Classes="label" Text="颜色" VerticalAlignment="Center"/>
+              <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="7" VerticalAlignment="Center">
+                <Button x:Name="ColorChip" Classes="mini" Width="30" Height="26" ToolTip.Tip="调出调色盘">
+                  <Border Width="18" Height="18" CornerRadius="4"
+                          Background="{Binding CurrentColorBrush}"
+                          BorderBrush="{DynamicResource YhBorder}" BorderThickness="1"/>
+                  <Button.Flyout>
+                    <Flyout Placement="RightEdgeAlignedTop">
+                      <!-- 自绘紧凑调色盘：色域 + 色相条 + Alpha 条 + HEX（约 190×196，面积约官方 ColorView 的 1/3）。
+                           颜色仍以 #AARRGGBB 字符串存在 VM（CurrentColor），此处经 CurrentColorValue 桥接。 -->
+                      <StackPanel Width="190" Spacing="6" Margin="2">
+                        <views:ColorPad Width="190" Height="196"
+                                        Color="{Binding CurrentColorValue, Mode=TwoWay}"/>
+                        <Grid ColumnDefinitions="24,*,Auto" ColumnSpacing="6">
+                          <Border Grid.Column="0" Width="24" Height="24" CornerRadius="4"
+                                  Background="{Binding CurrentColorBrush}"
+                                  BorderBrush="{DynamicResource YhBorder}" BorderThickness="1"/>
+                          <TextBox Grid.Column="1" x:Name="ColorHexBox" Height="24" FontSize="11"
+                                   VerticalContentAlignment="Center" Padding="6,0"
+                                   PlaceholderText="#RRGGBB"
+                                   Text="{Binding CurrentColorHex, Mode=OneWay}"
+                                   KeyDown="OnColorHexKeyDown" LostFocus="OnColorHexLostFocus"
+                                   ToolTip.Tip="支持 #RGB / #RRGGBB / #AARRGGBB，回车应用"/>
+                          <TextBlock Grid.Column="2" Classes="dim" FontSize="10.5"
+                                     VerticalAlignment="Center" MinWidth="30"
+                                     Text="{Binding CurrentColorAlphaText}"
+                                     ToolTip.Tip="不透明度（拖 Alpha 条调整）"/>
+                        </Grid>
+                      </StackPanel>
+                    </Flyout>
+                  </Button.Flyout>
+                </Button>
+                <TextBlock Text="{Binding CurrentColorHex}" Classes="dim" FontSize="11"
+                           VerticalAlignment="Center"/>
+              </StackPanel>
+            </Grid>
+            <!-- 选择工具：手型平移 / 框选标注两种形态 -->
+            <Grid ColumnDefinitions="48,*" ColumnSpacing="6" IsVisible="{Binding IsSelectTool}">
+              <TextBlock Grid.Column="0" Classes="label" Text="拖动" VerticalAlignment="Center"/>
+              <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4">
+                <ToggleButton Classes="mini" Width="30" Height="25" ToolTip.Tip="手型：拖动平移画布"
+                              IsChecked="{Binding IsSelectPan, Mode=OneWay}" Click="OnSelectPanClick">
+                  <Path Classes="icon" Data="{StaticResource ic_hand}"/>
+                </ToggleButton>
+                <ToggleButton Classes="mini" Width="30" Height="25" ToolTip.Tip="框选：拖出选框选择标注"
+                              IsChecked="{Binding IsSelectMarquee, Mode=OneWay}" Click="OnSelectMarqueeClick">
+                  <Path Classes="icon" Data="{StaticResource ic_marquee}"/>
+                </ToggleButton>
+              </StackPanel>
+            </Grid>
             <!-- 线宽：文字工具下 / 选中文字时隐藏 -->
-            <Grid ColumnDefinitions="48,*" ColumnSpacing="6" IsVisible="{Binding IsNotTextContext}">
+            <Grid ColumnDefinitions="48,*" ColumnSpacing="6" IsVisible="{Binding ShowStrokeRow}">
               <TextBlock Grid.Column="0" Classes="label" Text="线宽" VerticalAlignment="Center"/>
               <Grid Grid.Column="1" ColumnDefinitions="*,30" ColumnSpacing="6">
-                <Slider Minimum="1" Maximum="40" Value="{Binding StrokeWidth}" VerticalAlignment="Center"/>
+                <Slider Minimum="1" Maximum="40" Value="{Binding StrokeWidth}" Height="24" MinHeight="0" VerticalAlignment="Center"/>
                 <TextBlock Grid.Column="1" Text="{Binding StrokeWidth, StringFormat={}{0:0}}"
                            Classes="dim" VerticalAlignment="Center"/>
               </Grid>
@@ -405,13 +424,13 @@
             <Grid ColumnDefinitions="48,*" ColumnSpacing="6" IsVisible="{Binding IsEffectTool}">
               <TextBlock Grid.Column="0" Classes="label" Text="强度" VerticalAlignment="Center"/>
               <Grid Grid.Column="1" ColumnDefinitions="*,30" ColumnSpacing="6">
-                <Slider Minimum="2" Maximum="48" Value="{Binding EffectStrength}" VerticalAlignment="Center"/>
+                <Slider Minimum="2" Maximum="48" Value="{Binding EffectStrength}" Height="24" MinHeight="0" VerticalAlignment="Center"/>
                 <TextBlock Grid.Column="1" Text="{Binding EffectStrength, StringFormat={}{0:0}}"
                            Classes="dim" VerticalAlignment="Center"/>
               </Grid>
             </Grid>
             <!-- 文字排版：文字工具激活或选中文字时显示 -->
-            <StackPanel Spacing="7" IsVisible="{Binding IsTextContextVisible}">
+            <StackPanel Spacing="4" IsVisible="{Binding IsTextContextVisible}">
               <TextBlock Text="文字" Classes="dim" FontSize="10.5"/>
               <ComboBox Height="27" FontSize="11.5" IsEditable="True"
                         ItemsSource="{Binding SystemFontNames}"
@@ -420,7 +439,7 @@
               <Grid ColumnDefinitions="48,*" ColumnSpacing="6">
                 <TextBlock Grid.Column="0" Classes="label" Text="字号" VerticalAlignment="Center"/>
                 <Grid Grid.Column="1" ColumnDefinitions="*,30" ColumnSpacing="6">
-                  <Slider Minimum="6" Maximum="160" Value="{Binding TextFontSize}" VerticalAlignment="Center"/>
+                  <Slider Minimum="6" Maximum="160" Value="{Binding TextFontSize}" Height="24" MinHeight="0" VerticalAlignment="Center"/>
                   <TextBlock Grid.Column="1" Text="{Binding TextFontSize, StringFormat={}{0:0}}"
                              Classes="dim" VerticalAlignment="Center"/>
                 </Grid>
@@ -451,22 +470,25 @@
               </Grid>
               <Grid ColumnDefinitions="48,*" ColumnSpacing="6">
                 <TextBlock Grid.Column="0" Classes="label" Text="字距" VerticalAlignment="Center"/>
-                <Grid Grid.Column="1" ColumnDefinitions="*,30" ColumnSpacing="6">
-                  <Slider Minimum="-2" Maximum="20" Value="{Binding TextLetterSpacing}" VerticalAlignment="Center"/>
-                  <TextBlock Grid.Column="1" Text="{Binding TextLetterSpacing, StringFormat={}{0:0.#}}"
+                <Grid Grid.Column="1" ColumnDefinitions="*,38" ColumnSpacing="6">
+                  <Slider Minimum="-10" Maximum="30" Value="{Binding TextLetterSpacingPercent}" Height="24" MinHeight="0" VerticalAlignment="Center"
+                          ToolTip.Tip="相对字号的百分比，跟随字号缩放"/>
+                  <TextBlock Grid.Column="1" Text="{Binding TextLetterSpacingPercent, StringFormat={}{0:0}%}"
                              Classes="dim" VerticalAlignment="Center"/>
                 </Grid>
               </Grid>
               <Grid ColumnDefinitions="48,*" ColumnSpacing="6">
                 <TextBlock Grid.Column="0" Classes="label" Text="行距" VerticalAlignment="Center"/>
-                <Grid Grid.Column="1" ColumnDefinitions="*,30" ColumnSpacing="6">
-                  <Slider Minimum="0.8" Maximum="3" Value="{Binding TextLineHeightScale}" VerticalAlignment="Center"/>
-                  <TextBlock Grid.Column="1" Text="{Binding TextLineHeightScale, StringFormat={}{0:0.00}}"
+                <Grid Grid.Column="1" ColumnDefinitions="*,38" ColumnSpacing="6">
+                  <Slider Minimum="80" Maximum="200" Value="{Binding TextLineSpacingPercent}" Height="24" MinHeight="0" VerticalAlignment="Center"
+                          ToolTip.Tip="行高占字号的百分比，125% ≈ 单倍行距，越小越紧凑"/>
+                  <TextBlock Grid.Column="1" Text="{Binding TextLineSpacingPercent, StringFormat={}{0:0}%}"
                              Classes="dim" VerticalAlignment="Center"/>
                 </Grid>
               </Grid>
             </StackPanel>
-          </StackPanel>
+            </StackPanel>
+          </ScrollViewer>
         </Border>
 
         <!-- ====== 对比模式工具条（对比时出现在画布顶部中央）====== -->
@@ -714,8 +736,16 @@
             Background="{DynamicResource YhChrome}"
             BorderThickness="0,1,0,0" BorderBrush="{DynamicResource YhBorder}" Padding="11,4">
       <Grid ColumnDefinitions="*,Auto,Auto">
-        <TextBlock Grid.Column="0" Text="{Binding StatusText}" Classes="dim"
-                   VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+        <!-- 左侧：文件名 + 状态。文件名放到底栏，长文件名不会再挤占顶栏工具条。 -->
+        <Grid Grid.Column="0" ColumnDefinitions="Auto,*" ColumnSpacing="9" VerticalAlignment="Center"
+              ClipToBounds="True">
+          <!-- 视频模式片名已在顶栏中央，底栏不再重复 -->
+          <TextBlock Grid.Column="0" Text="{Binding FileName}" FontWeight="SemiBold" FontSize="11.5"
+                     MaxWidth="240" TextTrimming="CharacterEllipsis"
+                     ToolTip.Tip="{Binding FileName}" IsVisible="{Binding !VideoMode}"/>
+          <TextBlock Grid.Column="1" Text="{Binding StatusText}" Classes="dim"
+                     TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+        </Grid>
         <!-- 底部正中（图片模式）：缩放工具组 + 上一张 / 下一张（键盘 ← → 同样可用） -->
         <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="1" VerticalAlignment="Center"
                     IsVisible="{Binding IsImageMode}">
@@ -840,10 +870,11 @@
           <Button Grid.Column="9" Classes="tb" Click="OnVideoFullscreen" ToolTip.Tip="全屏  F">
             <Path Classes="icon" Data="{StaticResource ic_fullscreen}"/>
           </Button>
-          <!-- 音量组：喇叭图标与滑条放进同一个固定 30px 高的行内容器，两者都按中心对齐。
-               Slider 不设 Height 时 Fluent 默认高度大于按钮，track 中心线会与图标中心错开。 -->
-          <StackPanel Grid.Column="10" Orientation="Horizontal" ClipToBounds="False"
-                      Height="34" VerticalAlignment="Center">
+          <!-- 音量组：喇叭与滑条共用一个 30px 高（=Button.tb 高度）的行内容器，两者都按中心对齐。
+              滑条不再设 Height/负偏移：Modern.axaml 把 Fluent 模板的上下留白改成 5，thumb 14 居中，
+              24px 的滑条在 30px 容器里轨道中心正好落在 15 —— 无需任何像素补偿，也不会越出底栏。 -->
+          <StackPanel Grid.Column="10" Orientation="Horizontal"
+                      Height="30" VerticalAlignment="Center">
             <Button Classes="tb" Click="OnVideoMute" ToolTip.Tip="静音 / 取消静音  M"
                     VerticalAlignment="Center">
               <Panel>
@@ -851,17 +882,9 @@
                 <Path Classes="icon" Data="{StaticResource ic_mute}" IsVisible="{Binding VideoMuted}"/>
               </Panel>
             </Button>
-            <Slider Width="56" Height="30" Minimum="0" Maximum="1"
-                    Value="{Binding VideoVolume, Mode=TwoWay}" Background="Transparent"
-                    ClipToBounds="False" VerticalAlignment="Center" ToolTip.Tip="音量">
-              <!-- Fluent Slider 的 track 中心线在控件顶 +24px，17px 图标中心在 +15.5px，
-                   天然下偏 8.5px。RenderTransform 只平移视觉、不参与布局；
-                   headless 实测补偿后两者中心差值 0.00px（诊断见 tools/geometry-probe）。
-                   容器高 34（原 30）给 thumb 留足垂直空间，避免下沿被控制条裁切。 -->
-              <Slider.RenderTransform>
-                <TranslateTransform Y="-8.5"/>
-              </Slider.RenderTransform>
-            </Slider>
+            <Slider Width="56" Height="24" Minimum="0" Maximum="1"
+                    Value="{Binding VideoVolume, Mode=TwoWay}"
+                    VerticalAlignment="Center" ToolTip.Tip="音量"/>
             <TextBlock Text="{Binding VideoVolume, StringFormat={}{0:P0}}" Classes="dim"
                        FontSize="11" Width="30" TextAlignment="Right" VerticalAlignment="Center"
                        ToolTip.Tip="当前音量"/>
@@ -1109,9 +1132,9 @@
                   <Button Height="28" HorizontalAlignment="Stretch" Content="AI 细节放大…"
                           IsEnabled="{Binding PluginIdle}"
                           Click="OnPanelUpscaleClick" ToolTip.Tip="放大当前图片"/>
-                  <Button Height="28" HorizontalAlignment="Stretch" Content="旧照修复…"
+                  <Button Height="28" HorizontalAlignment="Stretch" Content="AI 旧照修复…"
                           IsEnabled="{Binding PluginIdle}"
-                          Click="OnPanelRestoreClick" ToolTip.Tip="修复旧照片"/>
+                          Click="OnPanelRestoreClick" ToolTip.Tip="AI 修复旧照片"/>
                   <Button Height="28" HorizontalAlignment="Stretch" Content="AI 涂抹删除…"
                           IsEnabled="{Binding PluginIdle}"
                           Click="OnPanelInpaintClick"

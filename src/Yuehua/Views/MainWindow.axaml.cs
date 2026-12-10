@@ -18,6 +18,7 @@ using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Rendering.Composition;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 using CommunityToolkit.Mvvm.Input;
 using NativeMedia.Avalonia;
 using Yuehua.Models;
@@ -36,11 +37,12 @@ public partial class MainWindow : Window
         StreamGeometry.Parse("M8.5 5.5 L18.5 5.5 L18.5 15.5 L8.5 15.5 Z M5.5 8.5 L15.5 8.5 L15.5 18.5 L5.5 18.5 Z M8.5 5.5 L8.5 8.5 M18.5 15.5 L18.5 18.5");
 
     // 画布指针交互状态
-    private enum DragMode { None, Pan, Draw, CompareLine, Crop, MoveAnno }
+    private enum DragMode { None, Pan, Draw, CompareLine, Crop, MoveAnno, Marquee }
     private DragMode _drag = DragMode.None;
     private Point _dragStartDoc;
     private Point _screenStart;
     private Point _offsetStart;
+    private Point _marqueeStart;                // 框选起手点（屏幕坐标）
     private bool _panStarted;                   // 平移是否已越过起手阈值（避免单击就把图挪走）
     private FreehandAnnotation? _penAnno;
     // 元素 / 图层拖动：按「累计位移」逐帧应用，避免为每种形状各存一份原始几何
@@ -65,6 +67,9 @@ public partial class MainWindow : Window
     private double _cardX, _cardY;
     private bool _dragMoved;
 
+    // 标注属性条：右键落点算出的「理想」位置（未夹紧），布局变化后据此重新夹回可见区域
+    private double _propertyBarAnchorLeft, _propertyBarAnchorTop;
+
     // 空闲自动淡出（只作用于可浮动的标注工具箱 / 缩略图条；顶栏已并入标题栏固定显示）
     private readonly DispatcherTimer _idleTimer = new() { Interval = TimeSpan.FromMilliseconds(220) };
     private DateTime _lastInput = DateTime.Now;
@@ -74,6 +79,10 @@ public partial class MainWindow : Window
         InitializeComponent();
         _vm = new MainViewModel();
         DataContext = _vm;
+
+        // 右键属性条展开时，左键点其它工具只关闭属性条、不切换工具。
+        // 在隧道阶段拦截，早于按钮自身的 PointerPressed / Click 处理。
+        ToolBoxCard.AddHandler(PointerPressedEvent, OnToolBoxPreviewPointerPressed, RoutingStrategies.Tunnel);
 
         // 纯图标按钮的可访问名称：窗口打开后从 ToolTip 统一搬运一次（无障碍 4.1.2）。
         Opened += (_, _) => Services.UiAccessibility.ApplyNames(this);
@@ -92,6 +101,11 @@ public partial class MainWindow : Window
         // A5：窗口尺寸变化时切换侧栏布局（独立列 / 覆盖式浮层）
         SizeChanged += (_, e) => ApplyResponsiveLayout(e.NewSize.Width);
         ApplyResponsiveLayout(Width);
+        UpdateCanvasCursor();
+
+        // 属性条常驻监听：窗口变矮 / 变窄会挤掉可见区，属性条自身换工具后高度也会变
+        Overlay.SizeChanged += (_, _) => ClampPropertyBar();
+        PropertyBar.SizeChanged += (_, _) => ClampPropertyBar();
 
         // 关闭前：若有未保存的视图变换（旋转 / 翻转），弹「是否保存」提示
         Closing += OnClosing;
@@ -167,10 +181,17 @@ public partial class MainWindow : Window
                 if (ImageView.SelectedAnnotation is { } sel &&
                     !_vm.Layers.Any(l => l.Items.Contains(sel)))
                     ImageView.SelectedAnnotation = null;
+                ImageView.SelectedAnnotations = null;
             }
             else if (e.PropertyName is nameof(MainViewModel.CurrentDisplay))
             {
                 ImageView.SelectedAnnotation = null;
+                ImageView.SelectedAnnotations = null;
+            }
+            else if (e.PropertyName is nameof(MainViewModel.CurrentTool) or nameof(MainViewModel.SelectGesture))
+            {
+                if (_vm.CurrentTool != ToolType.Select) ClearAnnotationSelection();
+                UpdateCanvasCursor();
             }
         };
         SyncLayerSelection();
@@ -353,7 +374,41 @@ public partial class MainWindow : Window
             : Avalonia.Layout.HorizontalAlignment.Stretch;
     }
 
+    /// <summary>画布光标跟随「选择」工具形态：手型 = 平移，框选 = 十字；其它工具保持默认。</summary>
+    private void UpdateCanvasCursor()
+    {
+        ImageView.Cursor = _vm.CurrentTool != ToolType.Select
+            ? Cursor.Default
+            : new Cursor(_vm.SelectGesture == SelectGesture.Pan
+                ? StandardCursorType.Hand
+                : StandardCursorType.Cross);
+    }
+
+    /// <summary>清掉画布上的标注选中态（单个 / 框选集合 / 橡皮筋 / 文字选中）。</summary>
+    private void ClearAnnotationSelection()
+    {
+        ImageView.SelectedAnnotation = null;
+        ImageView.SelectedAnnotations = null;
+        ImageView.MarqueeRect = null;
+        _vm.SelectedTextId = null;
+    }
+
     // ---------- 标注属性条：右键工具显隐，贴到该工具右侧 ----------
+    /// <summary>
+    /// 属性条已展开时，左键点击「另一个」工具：只收起属性条，不切换工具。
+    /// 走隧道阶段，确保按钮的 Click 不会发生。
+    /// </summary>
+    private void OnToolBoxPreviewPointerPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (!_vm.PropertyBarVisible) return;
+        if (!e.GetCurrentPoint(ToolBoxCard).Properties.IsLeftButtonPressed) return;
+        if ((e.Source as Visual)?.GetSelfAndVisualAncestors().OfType<ToolButton>().FirstOrDefault() is not { } btn) return;
+        if (btn.Tool == _vm.PropertyBarTool) return;   // 同一工具：保持原行为
+
+        _vm.PropertyBarVisible = false;
+        e.Handled = true;
+    }
+
     private void OnToolPointerPressed(object? sender, PointerPressedEventArgs e)
     {
         if (sender is not ToolButton btn) return;
@@ -372,19 +427,64 @@ public partial class MainWindow : Window
 
         _vm.SelectToolCommand.Execute(tool);
         _vm.PropertyBarTool = tool;
+        ShowPropertyBarFor(btn);
+    }
 
+    /// <summary>按工具按钮的当前位置展开属性条（供右键与探针共用）。</summary>
+    private void ShowPropertyBarFor(ToolButton btn)
+    {
         // 按按钮在 Overlay 中的位置定位：优先右侧，空间不够翻到左侧
         var mat = btn.TransformToVisual(Overlay);
         if (mat is { } m)
         {
             var p = m.Transform(new Point(0, 0));
-            const double barWidth = 244; // 内容 216 + 内边距
-            var left = p.X + btn.Bounds.Width + 8;
+            const double barWidth = 244;   // 内容 216 + 内边距；只用于左右翻转判断，真实宽度由夹紧时实测
+            var left = Math.Max(4, p.X + btn.Bounds.Width + 8);
             if (left + barWidth > Overlay.Bounds.Width)
-                left = p.X - barWidth - 8;
-            _vm.PropertyBarMargin = new Thickness(Math.Max(4, left), Math.Max(4, p.Y - 6), 0, 0);
+                left = Math.Max(4, p.X - barWidth - 8);
+            // 记下未夹紧的锚点：真实高度要等布局完成后才知道，届时再按需上移（见 ClampPropertyBar）
+            _propertyBarAnchorLeft = left;
+            _propertyBarAnchorTop = Math.Max(4, p.Y - 6);
+            _vm.PropertyBarMargin = new Thickness(left, _propertyBarAnchorTop, 0, 0);
         }
         _vm.PropertyBarVisible = true;
+
+        // IsVisible 之后当帧内 Bounds 还是 0，等一次布局完成再夹紧：
+        // 文字工具的属性条约 200px，而最小窗口（240 高）的画布行只有 ~168px，
+        // 越出画布行的那截会落到 Row2 底栏下面（底栏 ZIndex=20 且不透明），看着就是「下半截被遮罩」。
+        Dispatcher.UIThread.Post(ClampPropertyBar, DispatcherPriority.Loaded);
+    }
+
+    /// <summary>
+    /// 把属性条夹回画布行可见区域：底边不进入底栏，左右不越出画布。
+    /// 触发点：右键展开、窗口尺寸变化、属性条自身高度变化（换工具 / 选中文字后行数不同）。
+    /// </summary>
+    private void ClampPropertyBar()
+    {
+        if (!_vm.PropertyBarVisible) return;
+        var area = Overlay.Bounds;
+        if (area.Width <= 0 || area.Height <= 0) return;
+
+        const double gap = 8;       // 与底栏 / 画布边缘留一点呼吸，避免紧贴分割线
+        // 极矮窗口下至少留出的属性条高度（放不下就内部滚动）。
+        // 文字排版有 6 行，单行工具（马赛克 / 模糊 / 画笔）只需一行的位置，
+        // 统一按文字的高度预留会把底部工具往上顶——所以按当前内容分档。
+        var minBar = _vm.IsTextContextVisible ? 120 : 56;
+
+        // 关键：不再用 DesiredSize 反推高度。切换工具那一帧 DesiredSize 还是上一工具的旧值
+        // （实测从文字切到马赛克时旧值 442px，新内容只有 39px），据此算出的 maxTop 会把
+        // 马赛克属性条从按钮旁 y=404 一路抬到 y=76，看着就是「飘到上面去了」。
+        // 改为「顶边固定、高度受限」：锚点不因内容变化而上移，放不下时由 ScrollViewer 滚。
+        var top = Math.Clamp(_propertyBarAnchorTop, 4, Math.Max(4, area.Height - minBar - gap));
+        var maxHeight = Math.Max(minBar, area.Height - gap - top);
+        if (Math.Abs(PropertyBar.MaxHeight - maxHeight) > 0.5) PropertyBar.MaxHeight = maxHeight;
+
+        var barWidth = PropertyBar.Bounds.Width > 0 ? PropertyBar.Bounds.Width : 244;
+        var left = Math.Clamp(_propertyBarAnchorLeft, 4, Math.Max(4, area.Width - barWidth - 4));
+
+        var current = _vm.PropertyBarMargin;
+        if (Math.Abs(current.Left - left) > 0.5 || Math.Abs(current.Top - top) > 0.5)
+            _vm.PropertyBarMargin = new Thickness(left, top, 0, 0);
     }
 
     // ---------- 浮动工具条拖动 ----------
@@ -1198,8 +1298,22 @@ public partial class MainWindow : Window
     private void OnBaseImageRowClick(object? sender, RoutedEventArgs e)
     {
         _vm.SelectBaseImage();
-        ImageView.SelectedAnnotation = null;
+        _vm.SelectGesture = SelectGesture.Pan;   // 选中「原图」= 手型平移，避免与框选形态冲突
+        ClearAnnotationSelection();
         _vm.StatusText = "拖动目标：原图（拖动 = 平移画布）";
+    }
+
+    // ---------- 选择工具形态：手型平移 / 框选 ----------
+    private void OnSelectPanClick(object? sender, RoutedEventArgs e)
+    {
+        _vm.SelectGesture = SelectGesture.Pan;
+        _vm.SelectBaseImage();
+    }
+
+    private void OnSelectMarqueeClick(object? sender, RoutedEventArgs e)
+    {
+        _vm.SelectGesture = SelectGesture.Marquee;
+        _vm.BaseImageSelected = false;           // 框选作用于标注层，取消「原图」选中
     }
 
     // ---------- 图层选中：把当前图层指向选中的层，新标注落入该层 ----------
@@ -2256,39 +2370,38 @@ public partial class MainWindow : Window
 
         if (_vm.CurrentTool == ToolType.Select)
         {
-            // 「原图」被选中，或根本不在标注模式（纯看图）→ 拖动平移画布
-            if (_vm.BaseImageSelected || !_vm.AnnotateMode)
+            // 手型形态 / 不在标注模式（纯看图）→ 拖动平移画布；框选形态优先拉框 / 拖标注
+            if (_vm.SelectGesture == SelectGesture.Pan || !_vm.AnnotateMode)
             {
                 BeginPan(screen);
-                ImageView.SelectedAnnotation = null;
+                ClearAnnotationSelection();
             }
             else
             {
-                // 标注层被选中 → 拖动该层元素：先找指针下的标注（跨层也能抓到，抓到后自动切层）
+                // 框选形态：先找指针下的标注。命中已在框选集合内 → 整组拖动；否则只拖这一个。
                 var hit = ImageView.HitTestAnnotation(screen);
                 if (hit != null)
                 {
                     var layer = _vm.Layers.FirstOrDefault(l => l.Items.Contains(hit));
                     if (layer != null && layer.Id != _vm.CurrentLayerId) _vm.SelectLayer(layer.Id);
 
-                    _vm.SelectedTextId = hit as TextAnnotation is { } t ? t.Id : null;
+                    var group = ImageView.SelectedAnnotations;
+                    IReadOnlyList<Annotation> items = group != null && group.Contains(hit)
+                        ? group
+                        : new[] { hit };
+                    if (!ReferenceEquals(items, group)) ImageView.SelectedAnnotations = null;
+
+                    _vm.SelectedTextId = items.Count == 1 && hit is TextAnnotation t ? t.Id : null;
                     ImageView.SelectedAnnotation = hit;
-                    BeginAnnotationDrag(new[] { hit }, doc, isLayer: false);
+                    BeginAnnotationDrag(items, doc, isLayer: false);
                 }
                 else
                 {
-                    // 空白处 → 整层一起移动；空层就不响应（绝不再回落成平移）
-                    var current = _vm.Layers.FirstOrDefault(l => l.Id == _vm.CurrentLayerId);
-                    var items = current?.Items;
-                    ImageView.SelectedAnnotation = null;
-                    _vm.SelectedTextId = null;
-                    if (items is { Count: > 0 })
-                        BeginAnnotationDrag(items, doc, isLayer: true);
-                    else
-                    {
-                        e.Handled = true;
-                        return;
-                    }
+                    // 空白处 → 拉橡皮筋框选（点一下即松开 = 清空选择）
+                    ClearAnnotationSelection();
+                    _marqueeStart = screen;
+                    ImageView.MarqueeRect = new Rect(screen.X, screen.Y, 0, 0);
+                    _drag = DragMode.Marquee;
                 }
             }
         }
@@ -2356,6 +2469,14 @@ public partial class MainWindow : Window
             _vm.OffsetX = _offsetStart.X + dx;
             _vm.OffsetY = _offsetStart.Y + dy;
         }
+        else if (_drag == DragMode.Marquee)
+        {
+            ImageView.MarqueeRect = new Rect(
+                Math.Min(_marqueeStart.X, screen.X),
+                Math.Min(_marqueeStart.Y, screen.Y),
+                Math.Abs(screen.X - _marqueeStart.X),
+                Math.Abs(screen.Y - _marqueeStart.Y));
+        }
         else if (_drag == DragMode.MoveAnno && _dragItems is { Count: > 0 })
         {
             var doc = ToDoc(screen);
@@ -2406,6 +2527,19 @@ public partial class MainWindow : Window
                 ? $"图层已移动 ({_dragAppliedDx:0}, {_dragAppliedDy:0})"
                 : $"标注已移动 ({_dragAppliedDx:0}, {_dragAppliedDy:0})";
         }
+        else if (_drag == DragMode.Marquee)
+        {
+            var r = ImageView.MarqueeRect ?? default;
+            ImageView.MarqueeRect = null;
+            if (r.Width >= 4 && r.Height >= 4)
+            {
+                var found = ImageView.HitTestAnnotations(r);
+                ImageView.SelectedAnnotations = found.Count > 0 ? found : null;
+                ImageView.SelectedAnnotation = found.Count == 1 ? found[0] : null;
+                _vm.SelectedTextId = found.Count == 1 && found[0] is TextAnnotation t ? t.Id : null;
+                _vm.StatusText = found.Count > 0 ? $"已框选 {found.Count} 个标注" : "未框选到标注";
+            }
+        }
 
         _vm.InProgress = null;
         _penAnno = null;
@@ -2433,6 +2567,7 @@ public partial class MainWindow : Window
         _dragItems = null;
         _compareHandle = CompareHandle.None;
         _cropHandle = CropHandle.None;
+        ImageView.MarqueeRect = null;
         _drag = DragMode.None;
     }
 
